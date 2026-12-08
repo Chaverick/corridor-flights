@@ -7,6 +7,7 @@ import {
   HUB_GROUPS,
   normalizeAirlineList,
   normalizeIataList,
+  searchAirports,
 } from "@/lib/airports";
 import {
   formatDateShort,
@@ -56,16 +57,166 @@ interface SearchComposerProps {
   onSearch: () => void;
 }
 
-const ORIGIN_QUICK_GROUPS = HUB_GROUPS.filter((g) =>
-  ["india-major", "india-west-north", "india-south", "us-nyc"].includes(g.id)
-);
-
 const WINDOW_MODES = [
   { id: "any", label: "Any time", enabled: false, startHour: 0, endHour: 23 },
   { id: "late", label: "Late night (23:00–04:00)", enabled: true, startHour: 23, endHour: 4 },
   { id: "evening", label: "Evening (18:00–23:59)", enabled: true, startHour: 18, endHour: 23 },
   { id: "early", label: "Early AM (00:00–06:00)", enabled: true, startHour: 0, endHour: 6 },
 ] as const;
+
+interface HubFieldBoxProps {
+  label: string;
+  codes: string[];
+  selectId: string;
+  inputPlaceholder: string;
+  onSetCodes: (codes: string[]) => void;
+}
+
+function HubFieldBox({
+  label,
+  codes,
+  selectId,
+  inputPlaceholder,
+  onSetCodes,
+}: HubFieldBoxProps) {
+  const [query, setQuery] = useState("");
+  const [focused, setFocused] = useState(false);
+
+  const matchingGroup = useMemo(() => {
+    const set = new Set(codes);
+    return (
+      HUB_GROUPS.find(
+        (g) => g.codes.length === codes.length && g.codes.every((c) => set.has(c))
+      )?.id ?? ""
+    );
+  }, [codes]);
+
+  // Show active codes + sibling codes from the matched country/region so users can toggle hubs on/off cleanly
+  const paletteCodes = useMemo(() => {
+    const groupMatch = HUB_GROUPS.find((g) => g.codes.some((c) => codes.includes(c)));
+    const base = groupMatch ? groupMatch.codes : [];
+    return Array.from(new Set([...codes, ...base]));
+  }, [codes]);
+
+  const suggestions = useMemo(() => {
+    if (!query.trim()) return [];
+    return searchAirports(query, 6).filter((a) => !codes.includes(a.code));
+  }, [query, codes]);
+
+  const toggleCode = (code: string) => {
+    const exists = codes.includes(code);
+    if (exists && codes.length === 1) return;
+    onSetCodes(exists ? codes.filter((c) => c !== code) : [...codes, code]);
+  };
+
+  const addCode = (code: string) => {
+    const clean = code.toUpperCase();
+    if (!codes.includes(clean)) {
+      onSetCodes([...codes, clean]);
+    }
+    setQuery("");
+  };
+
+  const commitFreeText = () => {
+    if (!query.trim()) return;
+    const directIata = normalizeIataList(query);
+    if (directIata.length > 0) {
+      onSetCodes(Array.from(new Set([...codes, ...directIata])));
+      setQuery("");
+      return;
+    }
+    if (suggestions.length > 0) {
+      addCode(suggestions[0].code);
+    }
+  };
+
+  return (
+    <div className="composer-hub-box">
+      <div className="composer-hub-head">
+        <span className="control-label">
+          {label} ({codes.length} {codes.length === 1 ? "airport" : "airports"})
+        </span>
+        <select
+          id={selectId}
+          aria-label={`Select country or region for ${label}`}
+          className="country-region-select"
+          value={matchingGroup}
+          onChange={(e) => {
+            const grp = HUB_GROUPS.find((g) => g.id === e.target.value);
+            if (grp) onSetCodes([...grp.codes]);
+          }}
+        >
+          <option value="">Pick country / region…</option>
+          {HUB_GROUPS.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="composer-chips-wrap">
+        {paletteCodes.map((code) => {
+          const selected = codes.includes(code);
+          return (
+            <button
+              key={code}
+              type="button"
+              className={`airport-toggle ${selected ? "airport-toggle--on" : ""}`}
+              onClick={() => toggleCode(code)}
+              title={AIRPORTS[code]?.name ?? code}
+            >
+              <strong className="tabular">{code}</strong>
+              {AIRPORTS[code]?.city && <span>{AIRPORTS[code].city}</span>}
+            </button>
+          );
+        })}
+
+        <div className="airport-search-wrap">
+          <input
+            type="text"
+            aria-label={`Add city, country, or IATA code to ${label}`}
+            className="iata-inline-input iata-inline-input--wide"
+            placeholder={inputPlaceholder}
+            value={query}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setTimeout(() => setFocused(false), 150)}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === ",") {
+                e.preventDefault();
+                commitFreeText();
+              }
+            }}
+          />
+
+          {focused && suggestions.length > 0 && (
+            <div className="airport-autocomplete-menu" role="listbox">
+              {suggestions.map((item) => (
+                <button
+                  key={item.code}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  className="airport-autocomplete-item"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    addCode(item.code);
+                  }}
+                >
+                  <strong className="tabular">{item.code}</strong>
+                  <span>
+                    {item.city}, {item.country}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function SearchComposer({
   presets,
@@ -89,8 +240,6 @@ export function SearchComposer({
   onChangeReturnDate,
   onSearch,
 }: SearchComposerProps) {
-  const [originInput, setOriginInput] = useState("");
-  const [destInput, setDestInput] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
   const [savingNew, setSavingNew] = useState(false);
   const [newPresetName, setNewPresetName] = useState("");
@@ -102,70 +251,6 @@ export function SearchComposer({
   );
 
   const wrapAround = isWrapAroundWindow(draft.departureWindow);
-
-  const originPalette = useMemo(() => {
-    const looksUsOrigin = draft.origins.some((c) =>
-      ["JFK", "EWR", "LGA", "BOS", "IAD", "SFO", "LAX", "ORD"].includes(c)
-    );
-    const base = looksUsOrigin
-      ? ["JFK", "EWR", "LGA", "BOS", "IAD", "ORD", "SFO"]
-      : ["DEL", "BOM", "AMD", "BLR", "HYD", "MAA", "CCU"];
-    return Array.from(new Set([...base, ...draft.origins]));
-  }, [draft.origins]);
-
-  const destPalette = useMemo(() => {
-    const looksIndiaDest = draft.destinations.some((c) =>
-      ["DEL", "BOM", "AMD", "BLR", "HYD", "MAA", "CCU"].includes(c)
-    );
-    const base = looksIndiaDest
-      ? ["DEL", "BOM", "AMD", "BLR", "HYD", "MAA", "CCU"]
-      : ["JFK", "EWR", "BOS", "IAD", "ORD", "SFO"];
-    return Array.from(new Set([...base, ...draft.destinations]));
-  }, [draft.destinations]);
-
-  const toggleOrigin = (code: string) => {
-    onChangeDraft((prev) => {
-      const exists = prev.origins.includes(code);
-      if (exists && prev.origins.length === 1) return prev;
-      return {
-        ...prev,
-        origins: exists ? prev.origins.filter((c) => c !== code) : [...prev.origins, code],
-      };
-    });
-  };
-
-  const toggleDest = (code: string) => {
-    onChangeDraft((prev) => {
-      const exists = prev.destinations.includes(code);
-      if (exists && prev.destinations.length === 1) return prev;
-      return {
-        ...prev,
-        destinations: exists
-          ? prev.destinations.filter((c) => c !== code)
-          : [...prev.destinations, code],
-      };
-    });
-  };
-
-  const addOriginsFromInput = () => {
-    const codes = normalizeIataList(originInput);
-    if (codes.length === 0) return;
-    onChangeDraft((prev) => ({
-      ...prev,
-      origins: Array.from(new Set([...prev.origins, ...codes])),
-    }));
-    setOriginInput("");
-  };
-
-  const addDestsFromInput = () => {
-    const codes = normalizeIataList(destInput);
-    if (codes.length === 0) return;
-    onChangeDraft((prev) => ({
-      ...prev,
-      destinations: Array.from(new Set([...prev.destinations, ...codes])),
-    }));
-    setDestInput("");
-  };
 
   const handleSwap = () => {
     onChangeDraft((prev) => ({
@@ -308,75 +393,22 @@ export function SearchComposer({
             type="button"
             className="btn btn-ghost btn-xs"
             onClick={onResetDefaults}
-            title="Restore default US ↔ India presets"
+            title="Restore default travel presets"
           >
             Reset
           </button>
         </div>
       </div>
 
-      {/* Inline Route Editor: From ⇄ To */}
+      {/* Inline Global Country / City Route Editor: From ⇄ To */}
       <div className="composer-route-grid">
-        <div className="composer-hub-box">
-          <div className="composer-hub-head">
-            <span className="control-label">
-              From ({draft.origins.length} {draft.origins.length === 1 ? "airport" : "airports"})
-            </span>
-            <div className="quick-region-links">
-              {ORIGIN_QUICK_GROUPS.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className="quiet-chip-btn"
-                  onClick={() =>
-                    onChangeDraft((prev) => ({ ...prev, origins: [...g.codes] }))
-                  }
-                >
-                  {g.id === "india-major"
-                    ? "All 7 India"
-                    : g.id === "india-west-north"
-                      ? "West/North"
-                      : g.id === "india-south"
-                        ? "South India"
-                        : "NYC"}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="composer-chips-wrap">
-            {originPalette.map((code) => {
-              const selected = draft.origins.includes(code);
-              return (
-                <button
-                  key={code}
-                  type="button"
-                  className={`airport-toggle ${selected ? "airport-toggle--on" : ""}`}
-                  onClick={() => toggleOrigin(code)}
-                  title={AIRPORTS[code]?.name ?? code}
-                >
-                  <strong className="tabular">{code}</strong>
-                  {AIRPORTS[code]?.city && <span>{AIRPORTS[code].city}</span>}
-                </button>
-              );
-            })}
-            <input
-              type="text"
-              aria-label="Add origin IATA code"
-              className="iata-inline-input tabular"
-              placeholder="+ IATA"
-              value={originInput}
-              onChange={(e) => setOriginInput(e.target.value.toUpperCase())}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === ",") {
-                  e.preventDefault();
-                  addOriginsFromInput();
-                }
-              }}
-              onBlur={addOriginsFromInput}
-            />
-          </div>
-        </div>
+        <HubFieldBox
+          label="From"
+          codes={draft.origins}
+          selectId="from-country-select"
+          inputPlaceholder="+ City or IATA (e.g. SFO, London)"
+          onSetCodes={(origins) => onChangeDraft((prev) => ({ ...prev, origins }))}
+        />
 
         <button
           type="button"
@@ -389,70 +421,13 @@ export function SearchComposer({
           <IconSwap size={15} />
         </button>
 
-        <div className="composer-hub-box">
-          <div className="composer-hub-head">
-            <span className="control-label">
-              To ({draft.destinations.length}{" "}
-              {draft.destinations.length === 1 ? "airport" : "airports"})
-            </span>
-            <div className="quick-region-links">
-              <button
-                type="button"
-                className="quiet-chip-btn"
-                onClick={() =>
-                  onChangeDraft((prev) => ({ ...prev, destinations: ["JFK", "EWR"] }))
-                }
-              >
-                JFK + EWR
-              </button>
-              <button
-                type="button"
-                className="quiet-chip-btn"
-                onClick={() =>
-                  onChangeDraft((prev) => ({
-                    ...prev,
-                    destinations: ["DEL", "BOM", "AMD", "BLR", "HYD", "MAA", "CCU"],
-                  }))
-                }
-              >
-                All 7 India
-              </button>
-            </div>
-          </div>
-
-          <div className="composer-chips-wrap">
-            {destPalette.map((code) => {
-              const selected = draft.destinations.includes(code);
-              return (
-                <button
-                  key={code}
-                  type="button"
-                  className={`airport-toggle ${selected ? "airport-toggle--on" : ""}`}
-                  onClick={() => toggleDest(code)}
-                  title={AIRPORTS[code]?.name ?? code}
-                >
-                  <strong className="tabular">{code}</strong>
-                  {AIRPORTS[code]?.city && <span>{AIRPORTS[code].city}</span>}
-                </button>
-              );
-            })}
-            <input
-              type="text"
-              aria-label="Add destination IATA code"
-              className="iata-inline-input tabular"
-              placeholder="+ IATA"
-              value={destInput}
-              onChange={(e) => setDestInput(e.target.value.toUpperCase())}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === ",") {
-                  e.preventDefault();
-                  addDestsFromInput();
-                }
-              }}
-              onBlur={addDestsFromInput}
-            />
-          </div>
-        </div>
+        <HubFieldBox
+          label="To"
+          codes={draft.destinations}
+          selectId="to-country-select"
+          inputPlaceholder="+ City or IATA (e.g. LHR, Tokyo)"
+          onSetCodes={(destinations) => onChangeDraft((prev) => ({ ...prev, destinations }))}
+        />
       </div>
 
       {/* Row 2: Trip Type, Dates, Currency */}
@@ -564,7 +539,7 @@ export function SearchComposer({
       {/* Live synced dates strip */}
       {availableLiveDates.length > 0 && (
         <div className="date-range-preview tabular">
-          <span>Live synced dates:</span>
+          <span>Live synced dates for this route:</span>
           {availableLiveDates.map((d) => (
             <button
               key={d}
@@ -587,9 +562,16 @@ export function SearchComposer({
             target="_blank"
             rel="noopener noreferrer"
             className="text-link-btn"
-            style={{ fontSize: 12, marginLeft: 4, display: "inline-flex", alignItems: "center", gap: 3, textDecoration: "none" }}
+            style={{
+              fontSize: 12,
+              marginLeft: 4,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 3,
+              textDecoration: "none",
+            }}
           >
-            <span>Fetch other dates</span>
+            <span>Fetch other dates/routes</span>
             <IconExternal size={11} />
           </a>
         </div>
@@ -833,9 +815,13 @@ export function SearchComposer({
       <div className="composer-footer">
         <div className="composer-footer-left">
           <div className="quota-estimate-note tabular">
-            <span>Live Google Flights snapshot</span>
-            {syncedAgo && <strong>· synced {syncedAgo}</strong>}
-            <span style={{ color: "var(--ink-muted)" }}>· instant filtering (0 calls)</span>
+            <span>
+              {availableLiveDates.length > 0
+                ? "Live Google Flights loaded"
+                : "Custom route ready"}
+            </span>
+            {syncedAgo && availableLiveDates.length > 0 && <strong>· synced {syncedAgo}</strong>}
+            <span style={{ color: "var(--ink-muted)" }}>· 0 API calls to filter</span>
           </div>
 
           {searchFeedback && (

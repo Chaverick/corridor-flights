@@ -411,14 +411,15 @@ async function main() {
   }
 
   const corridors = {
-    india_to_nyc: existingSnapshot?.corridors?.india_to_nyc ?? null,
-    nyc_to_india: existingSnapshot?.corridors?.nyc_to_india ?? null,
+    ...(existingSnapshot?.corridors ?? {}),
   };
 
   // Prune any oversized existing corridor so output stays fast on mobile
-  for (const k of ["india_to_nyc", "nyc_to_india"]) {
+  for (const k of Object.keys(corridors)) {
     if (corridors[k]?.itineraries) {
-      const baseOnly = corridors[k].itineraries.filter((i) => !i.isNextDayDeparture);
+      const baseOnly = corridors[k].itineraries.filter(
+        (i) => !i.isNextDayDeparture && i.price > 0
+      );
       const pruned = applyRelativePriceLevels(pruneForMobile(baseOnly));
       corridors[k].itineraries = [
         ...pruned,
@@ -428,19 +429,28 @@ async function main() {
   }
 
   const jobs = [];
-  if (direction === "both" || direction === "india_to_nyc") {
+  if (customOrigins && customOrigins.length > 0 && customDests && customDests.length > 0) {
+    const customKey = `${customOrigins.join(",")}->${customDests.join(",")}`;
     jobs.push({
-      key: "india_to_nyc",
-      origins: customOrigins ?? INDIA_HUBS,
-      destinations: customDests ?? NYC_HUBS,
+      key: customKey,
+      origins: customOrigins,
+      destinations: customDests,
     });
-  }
-  if (direction === "both" || direction === "nyc_to_india") {
-    jobs.push({
-      key: "nyc_to_india",
-      origins: customOrigins ?? NYC_HUBS,
-      destinations: customDests ?? INDIA_HUBS,
-    });
+  } else {
+    if (direction === "both" || direction === "india_to_nyc") {
+      jobs.push({
+        key: "india_to_nyc",
+        origins: customOrigins ?? INDIA_HUBS,
+        destinations: customDests ?? NYC_HUBS,
+      });
+    }
+    if (direction === "both" || direction === "nyc_to_india") {
+      jobs.push({
+        key: "nyc_to_india",
+        origins: customOrigins ?? NYC_HUBS,
+        destinations: customDests ?? INDIA_HUBS,
+      });
+    }
   }
 
   const neededCalls = jobs.length * dates.length;

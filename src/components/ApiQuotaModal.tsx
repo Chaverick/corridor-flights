@@ -23,8 +23,9 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
       })
     : "—";
 
-  const indiaDates = snapshot?.corridors.india_to_nyc?.searchedDates ?? [];
-  const nycDates = snapshot?.corridors.nyc_to_india?.searchedDates ?? [];
+  const syncedCorridors = Object.entries(snapshot?.corridors ?? {}).filter(
+    ([, data]) => Boolean(data && data.itineraries.length > 0)
+  );
 
   return (
     <div
@@ -36,7 +37,7 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
     >
       <div
         className="modal-sheet"
-        style={{ maxWidth: 540 }}
+        style={{ maxWidth: 560 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
@@ -87,15 +88,17 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
               <strong>{updatedText}</strong>
             </div>
 
-            <div className="quota-summary-row tabular">
-              <span>Loaded India → NYC dates</span>
-              <strong>{indiaDates.length > 0 ? indiaDates.join(", ") : "—"}</strong>
-            </div>
-
-            <div className="quota-summary-row tabular">
-              <span>Loaded NYC → India dates</span>
-              <strong>{nycDates.length > 0 ? nycDates.join(", ") : "—"}</strong>
-            </div>
+            {syncedCorridors.map(([key, data]) => (
+              <div key={key} className="quota-summary-row tabular">
+                <span style={{ fontSize: 12 }}>
+                  {data!.origins.slice(0, 4).join(",")}
+                  {data!.origins.length > 4 ? `+${data!.origins.length - 4}` : ""} →{" "}
+                  {data!.destinations.slice(0, 3).join(",")}
+                  {data!.destinations.length > 3 ? `+${data!.destinations.length - 3}` : ""}
+                </span>
+                <strong style={{ fontSize: 12 }}>{data!.searchedDates.join(", ")}</strong>
+              </div>
+            ))}
           </div>
 
           <p className="form-help" style={{ fontSize: 13, lineHeight: 1.55 }}>
@@ -106,9 +109,9 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
           </p>
 
           <p className="form-help" style={{ fontSize: 13, lineHeight: 1.55 }}>
-            Want to fetch live Google Flights fares for <strong>specific custom dates</strong>{" "}
-            (up to 5 dates at once, one-way or round-trip)? Trigger a live refresh directly
-            from GitHub Actions — GitHub Pages updates automatically in ~45 seconds:
+            Want to fetch live Google Flights fares for <strong>any Country × City combo</strong>{" "}
+            or custom dates? Pass any <code>origins</code>, <code>destinations</code>, and{" "}
+            <code>start_date</code> in GitHub Actions — it merges into your live site in ~45s:
           </p>
 
           <div>
@@ -119,7 +122,7 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
               className="btn btn-primary btn-sm"
               style={{ textDecoration: "none" }}
             >
-              <span>Fetch custom dates on GitHub Actions</span>
+              <span>Fetch custom route / dates on GitHub Actions</span>
               <IconExternal size={13} />
             </a>
           </div>

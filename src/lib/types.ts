@@ -130,10 +130,7 @@ export interface LiveFlightSnapshot {
   monthlyLimit: number;
   callsUsedLastRun: number;
   account: SerpApiAccountInfo;
-  corridors: {
-    india_to_nyc: LiveCorridorSnapshot | null;
-    nyc_to_india: LiveCorridorSnapshot | null;
-  };
+  corridors: Record<string, LiveCorridorSnapshot | null>;
 }
 
 export interface ClientFilters {

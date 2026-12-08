@@ -6,8 +6,18 @@ on:
     - cron: "0 6 */3 * *"
   workflow_dispatch:
     inputs:
+      origins:
+        description: "Custom origin IATA codes (e.g. DEL,BOM,AMD,BLR or SFO,LAX). Leave blank to use preset direction below."
+        type: string
+        required: false
+        default: ""
+      destinations:
+        description: "Custom destination IATA codes (e.g. LHR,LGW or NRT,HND or JFK,EWR). Leave blank to use preset direction below."
+        type: string
+        required: false
+        default: ""
       direction:
-        description: "Corridor direction"
+        description: "Default corridor (used when origins & destinations above are blank)"
         type: choice
         default: "both"
         options:
@@ -86,6 +96,8 @@ jobs:
       - name: Fetch live Google Flights via SerpApi
         env:
           SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
+          ORIGINS: ${{ inputs.origins || '' }}
+          DESTINATIONS: ${{ inputs.destinations || '' }}
           DIRECTION: ${{ inputs.direction || 'both' }}
           START_DATE: ${{ inputs.start_date || '' }}
           NUM_DATES: ${{ inputs.num_dates || '3' }}

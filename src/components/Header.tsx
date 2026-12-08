@@ -35,7 +35,7 @@ export function Header({
             <span className="brand-dot" />
           </span>
           <span className="brand-name">Corridor</span>
-          <span className="brand-tagline">US ↔ India live Google Flights</span>
+          <span className="brand-tagline">Country-to-city live Google Flights</span>
         </div>
 
         <div className="header-controls">

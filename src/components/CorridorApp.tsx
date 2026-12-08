@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getAirportCity } from "@/lib/airports";
 import {
   addDaysToIsoDate,
   buildGoogleFlightsUrl,
@@ -21,8 +22,8 @@ import type {
   ClientFilters,
   CurrencyCode,
   FlightItinerary,
-  LiveCorridorSnapshot,
   LiveFlightSnapshot,
+  PriceInsights,
   SortOption,
   TravelPreset,
   ViewMode,
@@ -75,8 +76,6 @@ function presetsDiffer(a: TravelPreset, b: TravelPreset): boolean {
   return pick(a) !== pick(b);
 }
 
-const US_HUBS = new Set(["JFK", "EWR", "LGA", "BOS", "IAD", "PHL", "ORD", "DFW", "IAH", "ATL", "SFO", "LAX", "SEA", "SAN"]);
-
 export function CorridorApp() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [presets, setPresets] = useState<TravelPreset[]>(DEFAULT_PRESETS);
@@ -95,6 +94,7 @@ export function CorridorApp() {
 
   const [quotaModalOpen, setQuotaModalOpen] = useState<boolean>(false);
   const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const [clientFilters, setClientFilters] = useState<ClientFilters>(() =>
     buildClientFiltersFromDraft(DEFAULT_PRESETS[0])
@@ -154,10 +154,10 @@ export function CorridorApp() {
       setSnapshotError(loadErr);
       setLoadingSnapshot(false);
 
-      const firstDate =
-        loadedSnap?.corridors.india_to_nyc?.searchedDates[0] ??
-        loadedSnap?.corridors.nyc_to_india?.searchedDates[0] ??
-        getDefaultOutboundDate();
+      const firstCorridor = Object.values(loadedSnap?.corridors ?? {}).find(
+        (c) => c && c.searchedDates.length > 0
+      );
+      const firstDate = firstCorridor?.searchedDates[0] ?? getDefaultOutboundDate();
       setOutboundDate(firstDate);
       setReturnDate(getDefaultReturnDate(firstDate));
     }
@@ -168,46 +168,80 @@ export function CorridorApp() {
     };
   }, []);
 
-  // Pick the active live corridor based on draft origin direction
-  const activeCorridor: LiveCorridorSnapshot | null = useMemo(() => {
-    if (!snapshot) return null;
-    const isUsOrigin = draft.origins.some((o) => US_HUBS.has(o.toUpperCase()));
-    return isUsOrigin
-      ? snapshot.corridors.nyc_to_india ?? snapshot.corridors.india_to_nyc
-      : snapshot.corridors.india_to_nyc ?? snapshot.corridors.nyc_to_india;
-  }, [snapshot, draft.origins]);
+  // Aggregate live itineraries across ALL stored corridors matching draft.origins -> draft.destinations
+  const matchedSnapshotData = useMemo(() => {
+    if (!snapshot) {
+      return {
+        itineraries: [] as FlightItinerary[],
+        availableDates: [] as string[],
+        priceInsights: null as PriceInsights | null,
+        fetchedAt: null as string | null,
+      };
+    }
 
-  const availableLiveDates = useMemo(
-    () => activeCorridor?.searchedDates ?? [],
-    [activeCorridor]
-  );
-
-  // Scope snapshot itineraries to the draft's selected origins/destinations & airline rules
-  const corridorItineraries: FlightItinerary[] = useMemo(() => {
-    if (!activeCorridor) return [];
     const originSet = new Set(draft.origins.map((c) => c.toUpperCase()));
     const destSet = new Set(draft.destinations.map((c) => c.toUpperCase()));
     const incAir = new Set(draft.includeAirlines.map((a) => a.toUpperCase()));
     const excAir = new Set(draft.excludeAirlines.map((a) => a.toUpperCase()));
 
-    return activeCorridor.itineraries.filter((item) => {
-      if (!Number.isFinite(item.price) || item.price <= 0) return false;
-      if (!originSet.has(item.originCode.toUpperCase())) return false;
-      if (!destSet.has(item.destinationCode.toUpperCase())) return false;
-      if (incAir.size > 0) {
-        const legCodes = item.legs.map((l) => l.airlineCode.toUpperCase());
-        const matched =
-          legCodes.some((c) => incAir.has(c)) ||
-          item.airlines.some((a) => incAir.has(a.toUpperCase()));
-        if (!matched) return false;
-      } else if (excAir.size > 0) {
-        const legCodes = item.legs.map((l) => l.airlineCode.toUpperCase());
-        if (legCodes.some((c) => excAir.has(c))) return false;
+    const seen = new Set<string>();
+    const items: FlightItinerary[] = [];
+    const dateSet = new Set<string>();
+    let bestInsights: PriceInsights | null = null;
+    let latestFetch: string | null = null;
+
+    for (const corridor of Object.values(snapshot.corridors)) {
+      if (!corridor) continue;
+      let corridorMatched = false;
+
+      for (const item of corridor.itineraries) {
+        if (!Number.isFinite(item.price) || item.price <= 0) continue;
+        if (!originSet.has(item.originCode.toUpperCase())) continue;
+        if (!destSet.has(item.destinationCode.toUpperCase())) continue;
+
+        if (incAir.size > 0) {
+          const legCodes = item.legs.map((l) => l.airlineCode.toUpperCase());
+          const matched =
+            legCodes.some((c) => incAir.has(c)) ||
+            item.airlines.some((a) => incAir.has(a.toUpperCase()));
+          if (!matched) continue;
+        } else if (excAir.size > 0) {
+          const legCodes = item.legs.map((l) => l.airlineCode.toUpperCase());
+          if (legCodes.some((c) => excAir.has(c))) continue;
+        }
+
+        corridorMatched = true;
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          items.push(item);
+          dateSet.add(item.searchDate);
+        }
       }
-      return true;
-    });
+
+      if (corridorMatched) {
+        if (corridor.priceInsights) {
+          if (
+            !bestInsights ||
+            (corridor.priceInsights.lowestPrice ?? Infinity) <
+              (bestInsights.lowestPrice ?? Infinity)
+          ) {
+            bestInsights = corridor.priceInsights;
+          }
+        }
+        if (!latestFetch || corridor.fetchedAt > latestFetch) {
+          latestFetch = corridor.fetchedAt;
+        }
+      }
+    }
+
+    return {
+      itineraries: items,
+      availableDates: Array.from(dateSet).sort(),
+      priceInsights: bestInsights,
+      fetchedAt: latestFetch,
+    };
   }, [
-    activeCorridor,
+    snapshot,
     draft.origins,
     draft.destinations,
     draft.includeAirlines,
@@ -229,15 +263,14 @@ export function CorridorApp() {
     [draft.currency, usdToInr]
   );
 
-  // Convert displayed itinerary prices cleanly when user toggles USD <-> INR
   const displayItineraries = useMemo(
     () =>
-      corridorItineraries.map((item) => ({
+      matchedSnapshotData.itineraries.map((item) => ({
         ...item,
         price: convertPrice(item.price, item.currency),
         currency: draft.currency,
       })),
-    [corridorItineraries, convertPrice, draft.currency]
+    [matchedSnapshotData.itineraries, convertPrice, draft.currency]
   );
 
   const effectiveClientFilters: ClientFilters = useMemo(() => {
@@ -252,10 +285,14 @@ export function CorridorApp() {
     [displayItineraries, effectiveClientFilters, sortBy]
   );
 
+  const routeNotYetSynced =
+    !loadingSnapshot && matchedSnapshotData.itineraries.length === 0;
+
   const selectedDateMissingFromSnapshot =
+    !routeNotYetSynced &&
     selectedDateMode === "single" &&
     Boolean(outboundDate) &&
-    !availableLiveDates.includes(outboundDate);
+    !matchedSnapshotData.availableDates.includes(outboundDate);
 
   const handleToggleTheme = () => {
     const next: "light" | "dark" = theme === "dark" ? "light" : "dark";
@@ -342,14 +379,22 @@ export function CorridorApp() {
 
     const matched = filterAndSortItineraries(displayItineraries, nextFilters, sortBy).length;
     setSearchFeedback(
-      selectedDateMissingFromSnapshot
-        ? `Date ${formatDateShort(outboundDate)} not in current snapshot — click below to pull live fares`
-        : `${matched} live flights matched · 0 API calls`
+      routeNotYetSynced
+        ? "Custom route ready — fetch live fares below or open on Google Flights / Skyscanner"
+        : selectedDateMissingFromSnapshot
+          ? `Date ${formatDateShort(outboundDate)} not synced yet — fetch live below`
+          : `${matched} live flights matched · 0 API calls`
     );
 
     requestAnimationFrame(() => {
       resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
+  };
+
+  const handleCopyText = (label: string, text: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedField(label);
+    setTimeout(() => setCopiedField(null), 1600);
   };
 
   const handleIsolateOriginFromGroup = (originCode: string) => {
@@ -359,6 +404,17 @@ export function CorridorApp() {
     }));
     setViewMode("ranked");
   };
+
+  // Up to 8 direct route pairs for instant verification when a custom Country x City route hasn't been synced yet
+  const customRoutePairs = useMemo(() => {
+    const pairs: Array<{ origin: string; dest: string }> = [];
+    for (const o of draft.origins) {
+      for (const d of draft.destinations) {
+        if (pairs.length < 10) pairs.push({ origin: o, dest: d });
+      }
+    }
+    return pairs;
+  }, [draft.origins, draft.destinations]);
 
   return (
     <div className="app-shell">
@@ -376,8 +432,8 @@ export function CorridorApp() {
             <div className="hero-copy">
               <h1 className="hero-title">Every hub in one calm table.</h1>
               <p className="hero-subtitle">
-                Pick a saved US ↔ India preset, adjust airports or filters inline, and
-                compare real live Google Flights fares across all departure hubs together.
+                Pick any country or city combination, save your reusable travel presets,
+                and compare live Google Flights fares across every departure hub together.
               </p>
             </div>
           </section>
@@ -387,11 +443,11 @@ export function CorridorApp() {
             activePresetId={activePreset.id}
             draft={draft}
             isDirty={isDirty}
-            availableLiveDates={availableLiveDates}
+            availableLiveDates={matchedSnapshotData.availableDates}
             selectedDateMode={selectedDateMode}
             outboundDate={outboundDate}
             returnDate={returnDate}
-            fetchedAt={activeCorridor?.fetchedAt ?? snapshot?.updatedAt ?? null}
+            fetchedAt={matchedSnapshotData.fetchedAt ?? snapshot?.updatedAt ?? null}
             searchFeedback={searchFeedback}
             onSelectPreset={handleSelectPreset}
             onChangeDraft={setDraft}
@@ -418,27 +474,43 @@ export function CorridorApp() {
               </div>
             )}
 
-            {!loadingSnapshot && selectedDateMissingFromSnapshot && (
-              <section className="empty-state-card">
+            {/* Custom Country x City combo or custom date not yet synced into snapshot */}
+            {!loadingSnapshot && (routeNotYetSynced || selectedDateMissingFromSnapshot) && (
+              <section className="custom-route-action-card">
                 <h2 className="empty-state-title">
-                  {formatDateShort(outboundDate)} isn&apos;t in the latest live sync yet
+                  {routeNotYetSynced
+                    ? `Fetch live fares for ${draft.origins.join(", ")} → ${draft.destinations.join(", ")}`
+                    : `${formatDateShort(outboundDate)} isn’t in the current live sync yet`}
                 </h2>
                 <p className="empty-state-copy">
-                  Your current live snapshot covers{" "}
-                  <strong>{availableLiveDates.map(formatDateShort).join(", ")}</strong>. Trigger
-                  a 1-click GitHub Actions refresh to pull live Google Flights fares for{" "}
-                  <strong>{formatDateShort(outboundDate)}</strong> (updates this page in ~45s),
-                  or jump straight to Google Flights / Skyscanner now:
+                  {routeNotYetSynced
+                    ? "This custom Country × City combination isn’t cached on GitHub Pages yet. Run a 1-click GitHub Actions fetch to add it permanently to your live table (~45s), or open any city pair directly on Google Flights & Skyscanner right now:"
+                    : `Loaded live dates for this route are ${matchedSnapshotData.availableDates
+                        .map(formatDateShort)
+                        .join(", ")}. Run GitHub Actions to pull ${formatDateShort(
+                        outboundDate
+                      )} (~45s), or verify directly below:`}
                 </p>
-                <div
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    justifyContent: "center",
-                    gap: 10,
-                    marginTop: 6,
-                  }}
-                >
+
+                <div className="copy-params-strip tabular">
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-xs"
+                    onClick={() => handleCopyText("origins", draft.origins.join(","))}
+                  >
+                    {copiedField === "origins"
+                      ? "Copied origins!"
+                      : `Copy origins: ${draft.origins.join(",")}`}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-xs"
+                    onClick={() => handleCopyText("dests", draft.destinations.join(","))}
+                  >
+                    {copiedField === "dests"
+                      ? "Copied destinations!"
+                      : `Copy destinations: ${draft.destinations.join(",")}`}
+                  </button>
                   <a
                     href={REFRESH_WORKFLOW_URL}
                     target="_blank"
@@ -446,70 +518,85 @@ export function CorridorApp() {
                     className="btn btn-primary btn-sm"
                     style={{ textDecoration: "none" }}
                   >
-                    <span>Fetch live fares via GitHub Actions</span>
+                    <span>Fetch live via GitHub Actions</span>
                     <IconExternal size={13} />
                   </a>
-                  <button
-                    type="button"
-                    className="btn btn-subtle btn-sm"
-                    onClick={() => setSelectedDateMode("all")}
-                  >
-                    Show loaded live dates ({availableLiveDates.length})
-                  </button>
-                  <a
-                    href={buildGoogleFlightsUrl({
-                      origin: draft.origins[0] ?? "DEL",
-                      destination: draft.destinations[0] ?? "JFK",
-                      outboundDate,
-                      returnDate: draft.tripType === "round_trip" ? returnDate : undefined,
-                      tripType: draft.tripType,
-                      currency: draft.currency,
-                    })}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-ghost btn-sm"
-                    style={{ textDecoration: "none" }}
-                  >
-                    <span>Google Flights ({draft.origins[0]}→{draft.destinations[0]})</span>
-                    <IconExternal size={12} />
-                  </a>
-                  <a
-                    href={buildSkyscannerUrl({
-                      origin: draft.origins[0] ?? "DEL",
-                      destination: draft.destinations[0] ?? "JFK",
-                      outboundDate,
-                      returnDate: draft.tripType === "round_trip" ? returnDate : undefined,
-                      tripType: draft.tripType,
-                      travelClass: draft.travelClass,
-                      stops: draft.stops,
-                    })}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-ghost btn-sm"
-                    style={{ textDecoration: "none" }}
-                  >
-                    <span>Skyscanner</span>
-                    <IconExternal size={12} />
-                  </a>
+                  {!routeNotYetSynced && matchedSnapshotData.availableDates.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setSelectedDateMode("all")}
+                    >
+                      Show synced dates ({matchedSnapshotData.availableDates.length})
+                    </button>
+                  )}
+                </div>
+
+                {/* Direct 1-click Google Flights & Skyscanner links for every hub pair */}
+                <div className="custom-pairs-grid">
+                  {customRoutePairs.map(({ origin, dest }) => (
+                    <div key={`${origin}-${dest}`} className="custom-pair-row">
+                      <span className="tabular" style={{ fontSize: 13, fontWeight: 600 }}>
+                        {origin} ({getAirportCity(origin)}) → {dest} ({getAirportCity(dest)})
+                      </span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <a
+                          href={buildGoogleFlightsUrl({
+                            origin,
+                            destination: dest,
+                            outboundDate,
+                            returnDate:
+                              draft.tripType === "round_trip" ? returnDate : undefined,
+                            tripType: draft.tripType,
+                            currency: draft.currency,
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="verify-link verify-link--accent"
+                        >
+                          <span>Google Flights</span>
+                          <IconExternal size={11} />
+                        </a>
+                        <a
+                          href={buildSkyscannerUrl({
+                            origin,
+                            destination: dest,
+                            outboundDate,
+                            returnDate:
+                              draft.tripType === "round_trip" ? returnDate : undefined,
+                            tripType: draft.tripType,
+                            travelClass: draft.travelClass,
+                            stops: draft.stops,
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="verify-link"
+                        >
+                          <span>Skyscanner</span>
+                          <IconExternal size={11} />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </section>
             )}
 
-            {!loadingSnapshot && !selectedDateMissingFromSnapshot && activeCorridor && (
+            {!loadingSnapshot && !routeNotYetSynced && !selectedDateMissingFromSnapshot && (
               <div className="page-stack" style={{ gap: 22 }}>
                 <ResultsMetrics
                   filtered={filteredItineraries}
                   totalFetched={displayItineraries.length}
-                  searchedDatesCount={availableLiveDates.length}
+                  searchedDatesCount={matchedSnapshotData.availableDates.length}
                   currency={draft.currency}
-                  priceInsights={activeCorridor.priceInsights}
-                  fetchedAt={activeCorridor.fetchedAt}
+                  priceInsights={matchedSnapshotData.priceInsights}
+                  fetchedAt={matchedSnapshotData.fetchedAt}
                   convertPrice={convertPrice}
                 />
 
                 <ClientFilterBar
                   allItineraries={displayItineraries}
-                  searchedDates={availableLiveDates}
+                  searchedDates={matchedSnapshotData.availableDates}
                   filters={effectiveClientFilters}
                   currency={draft.currency}
                   onChangeFilters={(next) => {
@@ -547,7 +634,7 @@ export function CorridorApp() {
                     {filteredItineraries.length === 1 ? "itinerary" : "itineraries"} ·{" "}
                     {selectedDateMode === "single"
                       ? formatDateShort(outboundDate)
-                      : availableLiveDates.map(formatDateShort).join(" · ")}
+                      : matchedSnapshotData.availableDates.map(formatDateShort).join(" · ")}
                   </div>
 
                   <div className="results-toolbar-right">
@@ -595,8 +682,9 @@ export function CorridorApp() {
                     <h2 className="empty-state-title">No flights match your current filters</h2>
                     <p className="empty-state-copy">
                       {displayItineraries.length} live itineraries are loaded across{" "}
-                      {availableLiveDates.map(formatDateShort).join(", ")}. Try widening the
-                      departure window (e.g. Any time) or raising max trip hours — 0 API calls.
+                      {matchedSnapshotData.availableDates.map(formatDateShort).join(", ")}. Try
+                      widening the departure window (e.g. Any time) or raising max trip hours —
+                      0 API calls.
                     </p>
                     {displayItineraries.length > 0 && (
                       <button
@@ -645,7 +733,7 @@ export function CorridorApp() {
                     itineraries={filteredItineraries}
                     tripType={draft.tripType}
                     fallbackReturnDate={returnDate}
-                    showDates={availableLiveDates.length > 1}
+                    showDates={matchedSnapshotData.availableDates.length > 1}
                     travelClass={draft.travelClass}
                     stopsLimit={effectiveClientFilters.stops}
                     currency={draft.currency}
