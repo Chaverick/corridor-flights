@@ -140,6 +140,7 @@ export function FlightCard({
     <article
       className="flight-card"
       data-feedback-region={`Flight · ${itinerary.originCode} → ${itinerary.destinationCode} (${formatPrice(itinerary.price, itinerary.currency)})`}
+      data-feedback-categories="pricing:Pricing Quirk,route:Route / Hub,bug:Bug,ux:Design / UX"
     >
       <div className="flight-card-main">
         {/* Route Origin -> Dest */}

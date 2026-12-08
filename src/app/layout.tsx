@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, Newsreader } from "next/font/google";
+import Script from "next/script";
 import "./globals.css";
 
 const newsreader = Newsreader({
@@ -53,7 +54,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body>{children}</body>
+      <body>
+        {children}
+        <Script
+          src="https://chaverick.github.io/Select2Feedback/select2feedback.iife.js"
+          data-project="corridor-flights"
+          data-api="https://select2feedback-api.armaan-shahanshah.workers.dev"
+          data-theme="auto"
+          data-categories="idea:Idea,bug:Bug,route:Route / Hub,ux:Design / UX"
+          strategy="afterInteractive"
+        />
+      </body>
     </html>
   );
 }
