@@ -1,0 +1,122 @@
+name: Refresh Live Google Flights
+
+on:
+  schedule:
+    # Runs every 3 days at 06:00 UTC (~10 runs/month * 6 calls = ~60/250 free tier calls)
+    - cron: "0 6 */3 * *"
+  workflow_dispatch:
+    inputs:
+      direction:
+        description: "Corridor direction"
+        type: choice
+        default: "both"
+        options:
+          - both
+          - india_to_nyc
+          - nyc_to_india
+      start_date:
+        description: "Start departure date YYYY-MM-DD (leave blank for +21 days from today)"
+        type: string
+        required: false
+        default: ""
+      num_dates:
+        description: "Number of consecutive dates to fetch (1-5)"
+        type: choice
+        default: "3"
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+      trip_type:
+        description: "Trip type"
+        type: choice
+        default: "one_way"
+        options:
+          - one_way
+          - round_trip
+      trip_length_days:
+        description: "Trip length in days (used if round_trip)"
+        type: string
+        required: false
+        default: "14"
+      stops:
+        description: "Max stops (2 = <=1 stop, 1 = nonstop only, 0 = any)"
+        type: choice
+        default: "2"
+        options:
+          - "2"
+          - "1"
+          - "0"
+      max_duration_hours:
+        description: "Max total trip duration in hours"
+        type: string
+        required: false
+        default: "30"
+      currency:
+        description: "Base fare currency"
+        type: choice
+        default: "USD"
+        options:
+          - USD
+          - INR
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  fetch-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Fetch live Google Flights via SerpApi
+        env:
+          SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
+          DIRECTION: ${{ inputs.direction || 'both' }}
+          START_DATE: ${{ inputs.start_date || '' }}
+          NUM_DATES: ${{ inputs.num_dates || '3' }}
+          TRIP_TYPE: ${{ inputs.trip_type || 'one_way' }}
+          TRIP_LENGTH_DAYS: ${{ inputs.trip_length_days || '14' }}
+          STOPS: ${{ inputs.stops || '2' }}
+          MAX_DURATION_MINUTES: ${{ (inputs.max_duration_hours || 30) * 60 }}
+          CURRENCY: ${{ inputs.currency || 'USD' }}
+          MONTHLY_LIMIT: "250"
+        run: node scripts/fetch-live-flights.mjs
+
+      - name: Commit updated live snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/flights-snapshot.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: refresh live Google Flights snapshot"
+            git push
+          fi
+
+      - name: Install dependencies & build GitHub Pages static bundle
+        run: |
+          npm ci
+          GITHUB_PAGES=true npm run build
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./out
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
