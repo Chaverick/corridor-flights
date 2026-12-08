@@ -1,31 +1,52 @@
 "use client";
 
-import React from "react";
-import type { LiveFlightSnapshot } from "@/lib/types";
+import React, { useState } from "react";
+import type {
+  MonthlyQuotaState,
+  SerpApiAccountInfo,
+  UserApiSettings,
+} from "@/lib/types";
 import { IconClose, IconExternal, IconKey } from "./Icons";
 
-export const REFRESH_WORKFLOW_URL =
-  "https://github.com/Chaverick/corridor-flights/actions/workflows/refresh-flights.yml";
-
 interface ApiQuotaModalProps {
-  snapshot: LiveFlightSnapshot | null;
+  account: SerpApiAccountInfo | null;
+  accountError: string | null;
+  checkingAccount: boolean;
+  serverMonthlyLimit: number;
+  apiSettings: UserApiSettings;
+  localQuota: MonthlyQuotaState;
+  onSaveSettings: (next: UserApiSettings) => void;
+  onCheckAccount: (overridePersonalKey?: string) => void;
   onClose: () => void;
 }
 
-export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
-  const account = snapshot?.account;
-  const updatedText = snapshot?.updatedAt
-    ? new Date(snapshot.updatedAt).toLocaleString("en-US", {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : "—";
+export function ApiQuotaModal({
+  account,
+  accountError,
+  checkingAccount,
+  serverMonthlyLimit,
+  apiSettings,
+  localQuota,
+  onSaveSettings,
+  onCheckAccount,
+  onClose,
+}: ApiQuotaModalProps) {
+  const [personalKey, setPersonalKey] = useState(apiSettings.personalApiKey);
+  const [personalLimit, setPersonalLimit] = useState(String(apiSettings.personalMonthlyLimit));
 
-  const syncedCorridors = Object.entries(snapshot?.corridors ?? {}).filter(
-    ([, data]) => Boolean(data && data.itineraries.length > 0)
-  );
+  const usingPersonal = personalKey.trim().length > 8;
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedLimit = Math.max(1, Math.min(10000, Math.round(Number(personalLimit) || 250)));
+    const next: UserApiSettings = {
+      personalApiKey: personalKey.trim(),
+      personalMonthlyLimit: parsedLimit,
+    };
+    onSaveSettings(next);
+    onCheckAccount(next.personalApiKey);
+    onClose();
+  };
 
   return (
     <div
@@ -35,10 +56,11 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
       aria-labelledby="api-modal-title"
       onClick={onClose}
     >
-      <div
+      <form
         className="modal-sheet"
-        style={{ maxWidth: 560 }}
+        style={{ maxWidth: 550 }}
         onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSave}
       >
         <div className="modal-header">
           <h2
@@ -47,7 +69,7 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
             style={{ display: "flex", alignItems: "center", gap: 8 }}
           >
             <IconKey size={18} />
-            <span>Live Google Flights &amp; SerpApi Quota</span>
+            <span>Live SerpApi Quota &amp; Key</span>
           </h2>
           <button
             type="button"
@@ -62,8 +84,12 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
         <div className="modal-body">
           <div className="quota-summary-card">
             <div className="quota-summary-row">
-              <span className="control-label">Data source</span>
-              <span className="badge badge--sage">Live SerpApi · GitHub Actions</span>
+              <span className="control-label">Live backend</span>
+              <span className="badge badge--sage">
+                {usingPersonal
+                  ? "Cloudflare Worker · Personal key"
+                  : "Cloudflare Worker · Shared key"}
+              </span>
             </div>
 
             {account && (
@@ -84,57 +110,109 @@ export function ApiQuotaModal({ snapshot, onClose }: ApiQuotaModalProps) {
             )}
 
             <div className="quota-summary-row tabular">
-              <span>Last live sync</span>
-              <strong>{updatedText}</strong>
+              <span>Enforced monthly cap</span>
+              <strong>
+                {usingPersonal
+                  ? `${localQuota.callsUsed} / ${Number(personalLimit) || 250} (this browser)`
+                  : `${serverMonthlyLimit} / month (server cap)`}
+              </strong>
             </div>
 
-            {syncedCorridors.map(([key, data]) => (
-              <div key={key} className="quota-summary-row tabular">
-                <span style={{ fontSize: 12 }}>
-                  {data!.origins.slice(0, 4).join(",")}
-                  {data!.origins.length > 4 ? `+${data!.origins.length - 4}` : ""} →{" "}
-                  {data!.destinations.slice(0, 3).join(",")}
-                  {data!.destinations.length > 3 ? `+${data!.destinations.length - 3}` : ""}
-                </span>
-                <strong style={{ fontSize: 12 }}>{data!.searchedDates.join(", ")}</strong>
+            {accountError && (
+              <div className="form-help" style={{ color: "var(--accent)" }}>
+                {accountError}
               </div>
-            ))}
+            )}
+
+            <div style={{ marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn btn-subtle btn-xs"
+                disabled={checkingAccount}
+                onClick={() => onCheckAccount(personalKey.trim())}
+              >
+                {checkingAccount ? "Checking…" : "Refresh live balance (0 calls)"}
+              </button>
+            </div>
           </div>
 
-          <p className="form-help" style={{ fontSize: 13, lineHeight: 1.55 }}>
-            Your <code>SERPAPI_API_KEY</code> is stored strictly as an encrypted GitHub
-            Actions secret (never exposed in the browser). Live fares refresh automatically
-            every 3 days (~60 calls/month out of 250), and filtering, sorting, hub toggles,
-            and currency conversion on your phone cost <strong>0 API calls</strong>.
+          <p className="form-help" style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+            Your shared key is encrypted inside Cloudflare Workers and cached for 45 minutes
+            at the edge (repeat or overlapping date queries cost <strong>0 calls</strong>). If
+            someone else uses this link, they can optionally enter their own free SerpApi key
+            below to use their own 250/month allowance.
           </p>
 
-          <p className="form-help" style={{ fontSize: 13, lineHeight: 1.55 }}>
-            Want to fetch live Google Flights fares for <strong>any Country × City combo</strong>{" "}
-            or custom dates? Pass any <code>origins</code>, <code>destinations</code>, and{" "}
-            <code>start_date</code> in GitHub Actions — it merges into your live site in ~45s:
-          </p>
+          <div className="form-field">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+              <label htmlFor="personal-serpapi-key" className="form-label">
+                Personal SerpApi key (optional override)
+              </label>
+              <a
+                href="https://serpapi.com/manage-api-key"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  fontSize: 12,
+                  color: "var(--accent)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 3,
+                  textDecoration: "none",
+                }}
+              >
+                Get free key <IconExternal size={11} />
+              </a>
+            </div>
+            <input
+              id="personal-serpapi-key"
+              type="password"
+              autoComplete="off"
+              className="field-input tabular"
+              placeholder="Leave blank to use default connected key…"
+              value={personalKey}
+              onChange={(e) => setPersonalKey(e.target.value)}
+            />
+          </div>
 
-          <div>
-            <a
-              href={REFRESH_WORKFLOW_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-primary btn-sm"
-              style={{ textDecoration: "none" }}
-            >
-              <span>Fetch custom route / dates on GitHub Actions</span>
-              <IconExternal size={13} />
-            </a>
+          <div className="form-field">
+            <label htmlFor="personal-monthly-limit" className="form-label">
+              Personal monthly call cap (when using personal key)
+            </label>
+            <input
+              id="personal-monthly-limit"
+              type="number"
+              min={1}
+              max={10000}
+              className="field-input tabular"
+              value={personalLimit}
+              onChange={(e) => setPersonalLimit(e.target.value)}
+            />
           </div>
         </div>
 
         <div className="modal-footer">
-          <span className="form-help">Hosted on GitHub Pages · 0 external accounts</span>
-          <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>
-            Done
-          </button>
+          {personalKey.trim().length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => setPersonalKey("")}
+            >
+              Use default key
+            </button>
+          ) : (
+            <span className="form-help">45-min edge cache · 0 calls on repeats</span>
+          )}
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" id="save-api-settings-btn" className="btn btn-primary btn-sm">
+              Save
+            </button>
+          </div>
         </div>
-      </div>
+      </form>
     </div>
   );
 }

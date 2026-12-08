@@ -13,32 +13,48 @@ import {
 import type {
   CurrencyCode,
   FlightItinerary,
+  ReturnFlightsResponse,
+  SerpApiAccountInfo,
   StopsLimit,
   TravelClass,
   TripType,
 } from "@/lib/types";
-import { IconChevronDown, IconChevronUp, IconExternal } from "./Icons";
+import { IconChevronDown, IconChevronUp, IconExternal, IconReturn } from "./Icons";
 
 interface FlightCardProps {
   itinerary: FlightItinerary;
+  apiBase: string;
+  personalApiKey: string;
   tripType: TripType;
   fallbackReturnDate?: string;
   travelClass: TravelClass;
   stopsLimit: StopsLimit;
-  displayCurrency: CurrencyCode;
-  displayPrice: number;
+  currency: CurrencyCode;
+  maxDurationMinutes: number | null;
+  excludeConnections: string[];
+  carryOnBags: number;
+  onReturnLookupDone: (calls: number, account: SerpApiAccountInfo | null) => void;
 }
 
 export function FlightCard({
   itinerary,
+  apiBase,
+  personalApiKey,
   tripType,
   fallbackReturnDate,
   travelClass,
   stopsLimit,
-  displayCurrency,
-  displayPrice,
+  currency,
+  maxDurationMinutes,
+  excludeConnections,
+  carryOnBags,
+  onReturnLookupDone,
 }: FlightCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const [returnsOpen, setReturnsOpen] = useState(false);
+  const [loadingReturns, setLoadingReturns] = useState(false);
+  const [returnsData, setReturnsData] = useState<ReturnFlightsResponse | null>(null);
+  const [returnsError, setReturnsError] = useState<string | null>(null);
 
   const effectiveReturnDate = itinerary.returnDate ?? fallbackReturnDate;
 
@@ -48,7 +64,7 @@ export function FlightCard({
     outboundDate: itinerary.departureDate,
     returnDate: tripType === "round_trip" ? effectiveReturnDate : undefined,
     tripType,
-    currency: displayCurrency,
+    currency,
   });
 
   const skyscannerUrl = buildSkyscannerUrl({
@@ -64,6 +80,57 @@ export function FlightCard({
   const layoverSummary = itinerary.layovers
     .map((l) => `${l.airportCode} ${formatDuration(l.durationMinutes)}`)
     .join(", ");
+
+  const handleToggleReturns = async () => {
+    if (returnsOpen) {
+      setReturnsOpen(false);
+      return;
+    }
+    setReturnsOpen(true);
+    if (returnsData || !itinerary.departureToken || !effectiveReturnDate) return;
+
+    setLoadingReturns(true);
+    setReturnsError(null);
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (personalApiKey.trim().length > 8) {
+        headers["x-serpapi-key"] = personalApiKey.trim();
+      }
+      const res = await fetch(`${apiBase}/api/flights`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          action: "returns",
+          payload: {
+            departureToken: itinerary.departureToken,
+            originCode: itinerary.originCode,
+            destinationCode: itinerary.destinationCode,
+            outboundDate: itinerary.departureDate,
+            returnDate: effectiveReturnDate,
+            travelClass,
+            currency,
+            carryOnBags,
+            stops: stopsLimit,
+            maxDurationMinutes,
+            excludeConnections,
+          },
+        }),
+      });
+      const json = (await res.json()) as ReturnFlightsResponse & { error?: string };
+      if (!res.ok || json.error) {
+        throw new Error(json.error || "Unable to fetch matching return legs.");
+      }
+      setReturnsData(json);
+      onReturnLookupDone(json.apiCallsUsed, json.account ?? null);
+    } catch (err) {
+      setReturnsError(err instanceof Error ? err.message : "Failed to load return flights.");
+    } finally {
+      setLoadingReturns(false);
+    }
+  };
+
+  const canLoadReturns =
+    tripType === "round_trip" && Boolean(itinerary.departureToken) && Boolean(effectiveReturnDate);
 
   return (
     <article className="flight-card">
@@ -130,7 +197,7 @@ export function FlightCard({
         {/* Price & Price Level */}
         <div className="flight-price-col">
           <span className="flight-price-val tabular">
-            {formatPrice(displayPrice, displayCurrency)}
+            {formatPrice(itinerary.price, itinerary.currency)}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {itinerary.priceLevel === "low" && (
@@ -174,6 +241,23 @@ export function FlightCard({
               ? ` · ${itinerary.carbonEmissionsKg} kg CO₂e`
               : ""}
           </span>
+
+          {canLoadReturns && (
+            <button
+              type="button"
+              className="btn btn-subtle btn-xs"
+              onClick={handleToggleReturns}
+            >
+              <IconReturn size={12} />
+              <span>
+                {returnsOpen
+                  ? "Hide return legs"
+                  : returnsData
+                    ? "Show return legs"
+                    : "View return flights (1 call)"}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="flight-footer-links">
@@ -250,6 +334,79 @@ export function FlightCard({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* On-Demand Live Round-Trip Return Legs Drawer */}
+      {returnsOpen && (
+        <div className="returns-section">
+          <div className="returns-header">
+            <span className="returns-title">
+              Matching return flights · {itinerary.destinationCode} → {itinerary.originCode} (
+              {effectiveReturnDate ? formatDateShort(effectiveReturnDate) : ""})
+            </span>
+            {returnsData && (
+              <span className="badge badge--neutral">
+                {returnsData.cached ? "Cached (0 calls)" : "Live return fares"}
+              </span>
+            )}
+          </div>
+
+          {loadingReturns && (
+            <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: "8px 0" }}>
+              Fetching matching return legs via departure token…
+            </div>
+          )}
+
+          {returnsError && (
+            <div className="notice-bar notice-bar--error">{returnsError}</div>
+          )}
+
+          {returnsData && returnsData.returns.length === 0 && (
+            <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
+              No return legs matched the current constraints for this outbound itinerary.
+            </div>
+          )}
+
+          {returnsData &&
+            returnsData.returns.slice(0, 6).map((ret) => (
+              <div key={ret.id} className="return-option-row">
+                <div
+                  className="tabular"
+                  style={{ fontWeight: 600, fontSize: 13.5, whiteSpace: "nowrap" }}
+                >
+                  {ret.departureTime} → {ret.arrivalTime}
+                  {ret.arrivalDayOffset > 0 && (
+                    <sup className="day-offset-sup">+{ret.arrivalDayOffset}</sup>
+                  )}
+                </div>
+                <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                  <strong style={{ color: "var(--ink)" }}>{ret.airlines.join(" · ")}</strong>{" "}
+                  <span className="tabular" style={{ color: "var(--ink-muted)" }}>
+                    {ret.flightNumbers.join(", ")}
+                  </span>
+                </div>
+                <div className="tabular" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                  {formatDuration(ret.totalDurationMinutes)} ·{" "}
+                  {ret.stops === 0
+                    ? "Nonstop"
+                    : ret.layovers
+                        .map((l) => `${l.airportCode} ${formatDuration(l.durationMinutes)}`)
+                        .join(", ")}
+                </div>
+                <div
+                  className="tabular"
+                  style={{
+                    fontFamily: "var(--font-serif)",
+                    fontSize: 18,
+                    fontWeight: 500,
+                    textAlign: "right",
+                  }}
+                >
+                  {formatPrice(ret.price, ret.currency)}
+                </div>
+              </div>
+            ))}
         </div>
       )}
     </article>

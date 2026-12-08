@@ -1,11 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getAirportCity } from "@/lib/airports";
 import {
   addDaysToIsoDate,
-  buildGoogleFlightsUrl,
-  buildSkyscannerUrl,
+  diffDaysBetweenIsoDates,
   expandAsymmetricDates,
   filterAndSortItineraries,
   formatDateShort,
@@ -15,37 +13,41 @@ import {
 import {
   ACTIVE_PRESET_STORAGE_KEY,
   DEFAULT_PRESETS,
+  loadApiSettings,
+  loadQuotaState,
   loadSavedPresets,
+  recordApiCalls,
+  saveApiSettings,
   savePresets,
   THEME_STORAGE_KEY,
 } from "@/lib/presets";
 import type {
   ClientFilters,
-  CurrencyCode,
-  FlightItinerary,
-  LiveFlightSnapshot,
-  PriceInsights,
+  LiveSearchResponse,
+  MonthlyQuotaState,
+  SerpApiAccountInfo,
   SortOption,
   TravelPreset,
+  UserApiSettings,
   ViewMode,
 } from "@/lib/types";
-import { ApiQuotaModal, REFRESH_WORKFLOW_URL } from "./ApiQuotaModal";
+import { ApiQuotaModal } from "./ApiQuotaModal";
 import { ClientFilterBar } from "./ClientFilterBar";
 import { FlightCard } from "./FlightCard";
 import { GroupedCityView } from "./GroupedCityView";
 import { Header } from "./Header";
-import { IconExternal } from "./Icons";
+import { IconPlane } from "./Icons";
 import { ResultsMetrics } from "./ResultsMetrics";
 import { SearchComposer } from "./SearchComposer";
 
-const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE ||
+  "https://corridor-flights-api.armaan-shahanshah.workers.dev";
+const LAST_RESULT_SESSION_KEY = "corridor:last-live-result:v1";
 
-function buildClientFiltersFromDraft(
-  draft: TravelPreset,
-  selectedDates: string[] = []
-): ClientFilters {
+function buildClientFiltersFromDraft(draft: TravelPreset): ClientFilters {
   return {
-    selectedDates,
+    selectedDates: [],
     selectedOrigins: [],
     selectedDestinations: [],
     stops: draft.stops,
@@ -83,20 +85,31 @@ export function CorridorApp() {
   const [activePresetId, setActivePresetId] = useState<string>(DEFAULT_PRESETS[0].id);
   const [draft, setDraft] = useState<TravelPreset>(DEFAULT_PRESETS[0]);
 
-  const [snapshot, setSnapshot] = useState<LiveFlightSnapshot | null>(null);
-  const [loadingSnapshot, setLoadingSnapshot] = useState<boolean>(true);
-  const [snapshotError, setSnapshotError] = useState<string | null>(null);
-
   const [outboundDate, setOutboundDate] = useState<string>(() => getDefaultOutboundDate());
-  const [minusDays, setMinusDays] = useState<number>(1);
-  const [plusDays, setPlusDays] = useState<number>(1);
+  const [minusDays, setMinusDays] = useState<number>(0);
+  const [plusDays, setPlusDays] = useState<number>(0);
   const [returnDate, setReturnDate] = useState<string>(() =>
     getDefaultReturnDate(getDefaultOutboundDate())
   );
 
+  const [apiSettings, setApiSettings] = useState<UserApiSettings>({
+    personalApiKey: "",
+    personalMonthlyLimit: 250,
+  });
+  const [localQuota, setLocalQuota] = useState<MonthlyQuotaState>({
+    monthKey: "",
+    callsUsed: 0,
+  });
+  const [serverMonthlyLimit, setServerMonthlyLimit] = useState<number>(250);
+  const [account, setAccount] = useState<SerpApiAccountInfo | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [checkingAccount, setCheckingAccount] = useState<boolean>(false);
   const [quotaModalOpen, setQuotaModalOpen] = useState<boolean>(false);
+
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [response, setResponse] = useState<LiveSearchResponse | null>(null);
   const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const [clientFilters, setClientFilters] = useState<ClientFilters>(() =>
     buildClientFiltersFromDraft(DEFAULT_PRESETS[0])
@@ -113,39 +126,62 @@ export function CorridorApp() {
   );
 
   const isDirty = useMemo(() => presetsDiffer(activePreset, draft), [activePreset, draft]);
+  const usingPersonalKey = apiSettings.personalApiKey.trim().length > 8;
 
-  const requestedDates = useMemo(
-    () => expandAsymmetricDates(outboundDate, minusDays, plusDays),
-    [outboundDate, minusDays, plusDays]
-  );
+  const checkLiveBalance = useCallback(async (overridePersonalKey?: string) => {
+    setCheckingAccount(true);
+    setAccountError(null);
+    try {
+      const headers: Record<string, string> = {};
+      const key = overridePersonalKey ?? "";
+      if (key.trim().length > 8) {
+        headers["x-serpapi-key"] = key.trim();
+      }
+      const res = await fetch(`${API_BASE}/api/account`, { headers });
+      const data = (await res.json()) as {
+        monthlyLimit?: number;
+        account?: SerpApiAccountInfo | null;
+        accountError?: string;
+      };
+      if (typeof data.monthlyLimit === "number") {
+        setServerMonthlyLimit(data.monthlyLimit);
+      }
+      if (data.account) {
+        setAccount(data.account);
+      } else if (data.accountError) {
+        setAccountError(data.accountError);
+      }
+    } catch {
+      setAccountError("Unable to reach live backend.");
+    } finally {
+      setCheckingAccount(false);
+    }
+  }, []);
 
-  // Hydrate presets/theme and load the live Google Flights snapshot JSON
+  // Hydrate persisted presets, theme, settings, session cache & 0-credit live quota balance
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
 
     let cancelled = false;
 
-    async function init() {
+    async function hydrate() {
       const currentTheme = document.documentElement.getAttribute("data-theme");
       const loadedPresets = loadSavedPresets();
+      const loadedSettings = loadApiSettings();
+      const loadedLocalQuota = loadQuotaState();
       const savedActiveId = window.localStorage.getItem(ACTIVE_PRESET_STORAGE_KEY);
       const chosen =
         loadedPresets.find((p) => p.id === savedActiveId) ?? loadedPresets[0];
+      const initialOut = getDefaultOutboundDate();
+      const initialRet = getDefaultReturnDate(initialOut);
 
-      let loadedSnap: LiveFlightSnapshot | null = null;
-      let loadErr: string | null = null;
+      let restoredResult: LiveSearchResponse | null = null;
       try {
-        const res = await fetch(`${BASE_PATH}/data/flights-snapshot.json`, {
-          cache: "no-cache",
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        loadedSnap = (await res.json()) as LiveFlightSnapshot;
-      } catch (err) {
-        loadErr =
-          err instanceof Error
-            ? `Unable to load live flight snapshot (${err.message}).`
-            : "Unable to load live flight snapshot.";
+        const raw = window.sessionStorage.getItem(LAST_RESULT_SESSION_KEY);
+        if (raw) restoredResult = JSON.parse(raw) as LiveSearchResponse;
+      } catch {
+        restoredResult = null;
       }
 
       if (cancelled) return;
@@ -157,157 +193,22 @@ export function CorridorApp() {
       setActivePresetId(chosen.id);
       setDraft(chosen);
       setClientFilters(buildClientFiltersFromDraft(chosen));
-      setSnapshot(loadedSnap);
-      setSnapshotError(loadErr);
-      setLoadingSnapshot(false);
-
-      // Anchor on the middle synced date with -1/+1 so all synced dates show immediately
-      const firstCorridor = Object.values(loadedSnap?.corridors ?? {}).find(
-        (c) => c && c.searchedDates.length > 0
-      );
-      const synced = firstCorridor?.searchedDates ?? [];
-      if (synced.length >= 3) {
-        const mid = synced[Math.floor(synced.length / 2)];
-        setOutboundDate(mid);
-        setMinusDays(1);
-        setPlusDays(1);
-        setReturnDate(getDefaultReturnDate(mid));
-      } else if (synced.length > 0) {
-        setOutboundDate(synced[0]);
-        setMinusDays(0);
-        setPlusDays(Math.max(0, synced.length - 1));
-        setReturnDate(getDefaultReturnDate(synced[0]));
+      setApiSettings(loadedSettings);
+      setLocalQuota(loadedLocalQuota);
+      setOutboundDate(initialOut);
+      setReturnDate(initialRet);
+      if (restoredResult) {
+        setResponse(restoredResult);
       }
+
+      await checkLiveBalance(loadedSettings.personalApiKey);
     }
 
-    void init();
+    void hydrate();
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  // Aggregate live itineraries across ALL stored corridors matching draft.origins -> draft.destinations
-  const matchedSnapshotData = useMemo(() => {
-    if (!snapshot) {
-      return {
-        itineraries: [] as FlightItinerary[],
-        availableDates: [] as string[],
-        priceInsights: null as PriceInsights | null,
-        fetchedAt: null as string | null,
-      };
-    }
-
-    const originSet = new Set(draft.origins.map((c) => c.toUpperCase()));
-    const destSet = new Set(draft.destinations.map((c) => c.toUpperCase()));
-    const incAir = new Set(draft.includeAirlines.map((a) => a.toUpperCase()));
-    const excAir = new Set(draft.excludeAirlines.map((a) => a.toUpperCase()));
-
-    const seen = new Set<string>();
-    const items: FlightItinerary[] = [];
-    const dateSet = new Set<string>();
-    let bestInsights: PriceInsights | null = null;
-    let latestFetch: string | null = null;
-
-    for (const corridor of Object.values(snapshot.corridors)) {
-      if (!corridor) continue;
-      let corridorMatched = false;
-
-      for (const item of corridor.itineraries) {
-        if (!Number.isFinite(item.price) || item.price <= 0) continue;
-        if (!originSet.has(item.originCode.toUpperCase())) continue;
-        if (!destSet.has(item.destinationCode.toUpperCase())) continue;
-
-        if (incAir.size > 0) {
-          const legCodes = item.legs.map((l) => l.airlineCode.toUpperCase());
-          const matched =
-            legCodes.some((c) => incAir.has(c)) ||
-            item.airlines.some((a) => incAir.has(a.toUpperCase()));
-          if (!matched) continue;
-        } else if (excAir.size > 0) {
-          const legCodes = item.legs.map((l) => l.airlineCode.toUpperCase());
-          if (legCodes.some((c) => excAir.has(c))) continue;
-        }
-
-        corridorMatched = true;
-        if (!seen.has(item.id)) {
-          seen.add(item.id);
-          items.push(item);
-          dateSet.add(item.searchDate);
-        }
-      }
-
-      if (corridorMatched) {
-        if (corridor.priceInsights) {
-          if (
-            !bestInsights ||
-            (corridor.priceInsights.lowestPrice ?? Infinity) <
-              (bestInsights.lowestPrice ?? Infinity)
-          ) {
-            bestInsights = corridor.priceInsights;
-          }
-        }
-        if (!latestFetch || corridor.fetchedAt > latestFetch) {
-          latestFetch = corridor.fetchedAt;
-        }
-      }
-    }
-
-    return {
-      itineraries: items,
-      availableDates: Array.from(dateSet).sort(),
-      priceInsights: bestInsights,
-      fetchedAt: latestFetch,
-    };
-  }, [
-    snapshot,
-    draft.origins,
-    draft.destinations,
-    draft.includeAirlines,
-    draft.excludeAirlines,
-  ]);
-
-  const usdToInr = snapshot?.usdToInrRate ?? 85;
-  const convertPrice = useCallback(
-    (price: number, srcCurrency: CurrencyCode): number => {
-      if (draft.currency === srcCurrency) return price;
-      if (srcCurrency === "USD" && draft.currency === "INR") {
-        return Math.round((price * usdToInr) / 100) * 100;
-      }
-      if (srcCurrency === "INR" && draft.currency === "USD") {
-        return Math.round(price / usdToInr);
-      }
-      return price;
-    },
-    [draft.currency, usdToInr]
-  );
-
-  // Restrict to the user's requested -m / +n date window
-  const windowDatesInSnapshot = useMemo(
-    () => requestedDates.filter((d) => matchedSnapshotData.availableDates.includes(d)),
-    [requestedDates, matchedSnapshotData.availableDates]
-  );
-
-  const windowItineraries = useMemo(() => {
-    const reqSet = new Set(requestedDates);
-    return matchedSnapshotData.itineraries
-      .filter((item) => reqSet.has(item.searchDate))
-      .map((item) => ({
-        ...item,
-        price: convertPrice(item.price, item.currency),
-        currency: draft.currency,
-      }));
-  }, [matchedSnapshotData.itineraries, requestedDates, convertPrice, draft.currency]);
-
-  const filteredItineraries = useMemo(
-    () => filterAndSortItineraries(windowItineraries, clientFilters, sortBy),
-    [windowItineraries, clientFilters, sortBy]
-  );
-
-  const routeNotYetSynced =
-    !loadingSnapshot && matchedSnapshotData.itineraries.length === 0;
-
-  const requestedWindowMissingFromSnapshot =
-    !routeNotYetSynced && !loadingSnapshot && windowDatesInSnapshot.length === 0;
+  }, [checkLiveBalance]);
 
   const handleToggleTheme = () => {
     const next: "light" | "dark" = theme === "dark" ? "light" : "dark";
@@ -384,41 +285,106 @@ export function CorridorApp() {
     }
   };
 
-  const handleSearchClick = () => {
+  const handleSaveApiSettings = (next: UserApiSettings) => {
+    setApiSettings(next);
+    saveApiSettings(next);
+    setError(null);
+  };
+
+  const handleSearch = async () => {
+    const datesToSearch = expandAsymmetricDates(outboundDate, minusDays, plusDays).slice(0, 7);
+
+    if (usingPersonalKey && localQuota.callsUsed >= apiSettings.personalMonthlyLimit) {
+      setError(
+        `Personal monthly cap reached (${localQuota.callsUsed}/${apiSettings.personalMonthlyLimit}). Adjust your cap in Quota settings.`
+      );
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setSearchFeedback(null);
+
     const nextFilters = buildClientFiltersFromDraft(draft);
     setClientFilters(nextFilters);
 
-    const matched = filterAndSortItineraries(windowItineraries, nextFilters, sortBy).length;
-    setSearchFeedback(
-      routeNotYetSynced || requestedWindowMissingFromSnapshot
-        ? "Outside current static GitHub Pages snapshot — see live fetch options below"
-        : `${matched} live flights matched · 0 API calls`
-    );
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (usingPersonalKey) {
+        headers["x-serpapi-key"] = apiSettings.personalApiKey.trim();
+      }
 
-    requestAnimationFrame(() => {
-      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-  };
+      const tripLengthDays =
+        draft.tripType === "round_trip" && returnDate
+          ? Math.max(1, diffDaysBetweenIsoDates(outboundDate, returnDate))
+          : 14;
 
-  const handleJumpToSyncedDates = () => {
-    const synced = matchedSnapshotData.availableDates;
-    if (synced.length === 0) return;
-    if (synced.length >= 3) {
-      setOutboundDate(synced[Math.floor(synced.length / 2)]);
-      setMinusDays(1);
-      setPlusDays(1);
-    } else {
-      setOutboundDate(synced[0]);
-      setMinusDays(0);
-      setPlusDays(Math.max(0, synced.length - 1));
+      const res = await fetch(`${API_BASE}/api/flights`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          action: "search",
+          payload: {
+            origins: draft.origins,
+            destinations: draft.destinations,
+            outboundDates: datesToSearch,
+            tripLengthDays,
+            tripType: draft.tripType,
+            stops: draft.stops,
+            maxDurationMinutes: draft.maxDurationMinutes,
+            layoverMinMinutes: draft.layoverMinMinutes,
+            layoverMaxMinutes: draft.layoverMaxMinutes,
+            departureWindow: draft.departureWindow,
+            excludeConnections: draft.excludeConnections,
+            includeAirlines: draft.includeAirlines,
+            excludeAirlines: draft.excludeAirlines,
+            travelClass: draft.travelClass,
+            carryOnBags: draft.carryOnBags,
+            currency: draft.currency,
+          },
+        }),
+      });
+
+      const json = (await res.json()) as LiveSearchResponse & { error?: string };
+      if (!res.ok || json.error) {
+        throw new Error(json.error || `Live flight search failed (HTTP ${res.status}).`);
+      }
+
+      setResponse(json);
+      if (json.account) {
+        setAccount(json.account);
+      }
+      if (usingPersonalKey && json.apiCallsUsed > 0) {
+        setLocalQuota(recordApiCalls(json.apiCallsUsed));
+      }
+
+      try {
+        window.sessionStorage.setItem(LAST_RESULT_SESSION_KEY, JSON.stringify(json));
+      } catch {
+        // Ignore session storage quota errors
+      }
+
+      const matched = filterAndSortItineraries(json.itineraries, nextFilters, sortBy).length;
+      const callNote =
+        json.apiCallsUsed === 0
+          ? "0 calls (45m edge cache)"
+          : `${json.apiCallsUsed} live ${json.apiCallsUsed === 1 ? "call" : "calls"}`;
+      setSearchFeedback(`${matched} live flights · ${callNote}`);
+
+      requestAnimationFrame(() => {
+        resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load live flights.");
+    } finally {
+      setLoading(false);
     }
   };
 
-  const handleCopyText = (label: string, text: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedField(label);
-    setTimeout(() => setCopiedField(null), 1600);
-  };
+  const filteredItineraries = useMemo(() => {
+    if (!response) return [];
+    return filterAndSortItineraries(response.itineraries, clientFilters, sortBy);
+  }, [response, clientFilters, sortBy]);
 
   const handleIsolateOriginFromGroup = (originCode: string) => {
     setClientFilters((prev) => ({
@@ -428,23 +394,13 @@ export function CorridorApp() {
     setViewMode("ranked");
   };
 
-  const customRoutePairs = useMemo(() => {
-    const pairs: Array<{ origin: string; dest: string }> = [];
-    for (const o of draft.origins) {
-      for (const d of draft.destinations) {
-        if (pairs.length < 10) pairs.push({ origin: o, dest: d });
-      }
-    }
-    return pairs;
-  }, [draft.origins, draft.destinations]);
-
   return (
     <div className="app-shell">
       <Header
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        account={snapshot?.account ?? null}
-        updatedAt={snapshot?.updatedAt ?? null}
+        account={account}
+        monthlyLimit={usingPersonalKey ? apiSettings.personalMonthlyLimit : serverMonthlyLimit}
         onOpenQuotaModal={() => setQuotaModalOpen(true)}
       />
 
@@ -455,7 +411,7 @@ export function CorridorApp() {
               <h1 className="hero-title">Every hub in one calm table.</h1>
               <p className="hero-subtitle">
                 Pick any country or city combination, set your target date with −m / +n day
-                flexibility, and compare live Google Flights fares across every hub together.
+                flexibility, and tap Search for live Google Flights across every hub at once.
               </p>
             </div>
           </section>
@@ -465,12 +421,11 @@ export function CorridorApp() {
             activePresetId={activePreset.id}
             draft={draft}
             isDirty={isDirty}
-            availableLiveDates={matchedSnapshotData.availableDates}
             outboundDate={outboundDate}
             minusDays={minusDays}
             plusDays={plusDays}
             returnDate={returnDate}
-            fetchedAt={matchedSnapshotData.fetchedAt ?? snapshot?.updatedAt ?? null}
+            loading={loading}
             searchFeedback={searchFeedback}
             onSelectPreset={handleSelectPreset}
             onChangeDraft={setDraft}
@@ -482,141 +437,54 @@ export function CorridorApp() {
             onChangeMinusDays={setMinusDays}
             onChangePlusDays={setPlusDays}
             onChangeReturnDate={setReturnDate}
-            onSearch={handleSearchClick}
+            onSearch={handleSearch}
           />
 
-          {snapshotError && (
-            <div className="notice-bar notice-bar--error">{snapshotError}</div>
+          {response?.warnings && response.warnings.length > 0 && (
+            <div className="notice-bar">
+              <span>Note: {response.warnings.join(" · ")}</span>
+            </div>
           )}
 
+          {error && <div className="notice-bar notice-bar--error">{error}</div>}
+
           <div ref={resultsRef} className="results-anchor">
-            {loadingSnapshot && (
-              <div className="flights-list" aria-busy="true" aria-label="Loading live flights">
+            {!response && !loading && (
+              <section className="empty-state-card">
+                <IconPlane size={24} />
+                <h2 className="empty-state-title">Ready to search live Google Flights</h2>
+                <p className="empty-state-copy">
+                  Choose any departure and destination hubs above, set your target date
+                  (plus optional −m / +n days), and tap <strong>Search flights</strong>. No
+                  API credits are used until you search.
+                </p>
+              </section>
+            )}
+
+            {loading && (
+              <div className="flights-list" aria-busy="true" aria-label="Searching live Google Flights">
+                <div className="skeleton-card" />
                 <div className="skeleton-card" />
                 <div className="skeleton-card" />
                 <div className="skeleton-card" />
               </div>
             )}
 
-            {!loadingSnapshot && (routeNotYetSynced || requestedWindowMissingFromSnapshot) && (
-              <section className="custom-route-action-card">
-                <h2 className="empty-state-title">
-                  {routeNotYetSynced
-                    ? `No cached snapshot yet for ${draft.origins.join(", ")} → ${draft.destinations.join(", ")}`
-                    : `No cached snapshot for ${formatDateShort(requestedDates[0])} – ${formatDateShort(
-                        requestedDates[requestedDates.length - 1]
-                      )}`}
-                </h2>
-                <p className="empty-state-copy">
-                  GitHub Pages is static-only, so it filters live data fetched by GitHub
-                  Actions. Trigger a refresh to pull this exact route &amp; date window
-                  permanently (~45s), or open any city pair directly below:
-                </p>
-
-                <div className="copy-params-strip tabular">
-                  <button
-                    type="button"
-                    className="btn btn-subtle btn-xs"
-                    onClick={() => handleCopyText("origins", draft.origins.join(","))}
-                  >
-                    {copiedField === "origins"
-                      ? "Copied origins!"
-                      : `Copy origins: ${draft.origins.join(",")}`}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-subtle btn-xs"
-                    onClick={() => handleCopyText("dests", draft.destinations.join(","))}
-                  >
-                    {copiedField === "dests"
-                      ? "Copied destinations!"
-                      : `Copy destinations: ${draft.destinations.join(",")}`}
-                  </button>
-                  <a
-                    href={REFRESH_WORKFLOW_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-primary btn-sm"
-                    style={{ textDecoration: "none" }}
-                  >
-                    <span>Fetch live via GitHub Actions</span>
-                    <IconExternal size={13} />
-                  </a>
-                  {!routeNotYetSynced && matchedSnapshotData.availableDates.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={handleJumpToSyncedDates}
-                    >
-                      Jump to synced live dates ({matchedSnapshotData.availableDates.length})
-                    </button>
-                  )}
-                </div>
-
-                <div className="custom-pairs-grid">
-                  {customRoutePairs.map(({ origin, dest }) => (
-                    <div key={`${origin}-${dest}`} className="custom-pair-row">
-                      <span className="tabular" style={{ fontSize: 13, fontWeight: 600 }}>
-                        {origin} ({getAirportCity(origin)}) → {dest} ({getAirportCity(dest)})
-                      </span>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        <a
-                          href={buildGoogleFlightsUrl({
-                            origin,
-                            destination: dest,
-                            outboundDate,
-                            returnDate:
-                              draft.tripType === "round_trip" ? returnDate : undefined,
-                            tripType: draft.tripType,
-                            currency: draft.currency,
-                          })}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="verify-link verify-link--accent"
-                        >
-                          <span>Google Flights</span>
-                          <IconExternal size={11} />
-                        </a>
-                        <a
-                          href={buildSkyscannerUrl({
-                            origin,
-                            destination: dest,
-                            outboundDate,
-                            returnDate:
-                              draft.tripType === "round_trip" ? returnDate : undefined,
-                            tripType: draft.tripType,
-                            travelClass: draft.travelClass,
-                            stops: draft.stops,
-                          })}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="verify-link"
-                        >
-                          <span>Skyscanner</span>
-                          <IconExternal size={11} />
-                        </a>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {!loadingSnapshot && !routeNotYetSynced && !requestedWindowMissingFromSnapshot && (
+            {response && !loading && (
               <div className="page-stack" style={{ gap: 22 }}>
                 <ResultsMetrics
                   filtered={filteredItineraries}
-                  totalFetched={windowItineraries.length}
-                  searchedDatesCount={windowDatesInSnapshot.length}
+                  totalFetched={response.itineraries.length}
+                  searchedDatesCount={response.searchedDates.length}
                   currency={draft.currency}
-                  priceInsights={matchedSnapshotData.priceInsights}
-                  fetchedAt={matchedSnapshotData.fetchedAt}
-                  convertPrice={convertPrice}
+                  priceInsights={response.priceInsights}
+                  cachedBatches={response.cachedBatches}
+                  apiCallsUsed={response.apiCallsUsed}
                 />
 
                 <ClientFilterBar
-                  allItineraries={windowItineraries}
-                  searchedDates={windowDatesInSnapshot}
+                  allItineraries={response.itineraries}
+                  searchedDates={response.searchedDates}
                   filters={clientFilters}
                   currency={draft.currency}
                   onChangeFilters={setClientFilters}
@@ -643,7 +511,11 @@ export function CorridorApp() {
                   <div className="results-count-copy tabular">
                     Showing <strong>{filteredItineraries.length}</strong> live{" "}
                     {filteredItineraries.length === 1 ? "itinerary" : "itineraries"} ·{" "}
-                    {windowDatesInSnapshot.map(formatDateShort).join(" · ")}
+                    {response.searchedDates.length === 1
+                      ? formatDateShort(response.searchedDates[0])
+                      : `${formatDateShort(response.searchedDates[0])} – ${formatDateShort(
+                          response.searchedDates[response.searchedDates.length - 1]
+                        )}`}
                   </div>
 
                   <div className="results-toolbar-right">
@@ -690,11 +562,11 @@ export function CorridorApp() {
                   <section className="empty-state-card">
                     <h2 className="empty-state-title">No flights match your current filters</h2>
                     <p className="empty-state-copy">
-                      {windowItineraries.length} live itineraries are loaded across{" "}
-                      {windowDatesInSnapshot.map(formatDateShort).join(", ")}. Try widening the
-                      departure window (e.g. Any time) or raising max trip hours — 0 API calls.
+                      {response.itineraries.length > 0
+                        ? `${response.itineraries.length} live itineraries are loaded. Try widening the departure window (e.g. Any time) or raising max trip hours — 0 extra API calls.`
+                        : "Google Flights returned no itineraries for these exact hubs and dates. Try widening your date window or relaxing stops/duration."}
                     </p>
-                    {windowItineraries.length > 0 && (
+                    {response.itineraries.length > 0 && (
                       <button
                         type="button"
                         className="btn btn-subtle btn-sm"
@@ -716,22 +588,32 @@ export function CorridorApp() {
                           })
                         }
                       >
-                        Show all {windowItineraries.length} live flights
+                        Show all {response.itineraries.length} live flights
                       </button>
                     )}
                   </section>
                 ) : viewMode === "ranked" ? (
                   <section className="flights-list" aria-label="Unified flight results">
-                    {filteredItineraries.slice(0, 80).map((item) => (
+                    {filteredItineraries.slice(0, 100).map((item) => (
                       <FlightCard
                         key={item.id}
                         itinerary={item}
+                        apiBase={API_BASE}
+                        personalApiKey={apiSettings.personalApiKey}
                         tripType={draft.tripType}
                         fallbackReturnDate={returnDate}
                         travelClass={draft.travelClass}
                         stopsLimit={clientFilters.stops}
-                        displayCurrency={draft.currency}
-                        displayPrice={item.price}
+                        currency={draft.currency}
+                        maxDurationMinutes={clientFilters.maxDurationMinutes}
+                        excludeConnections={clientFilters.excludedConnections}
+                        carryOnBags={draft.carryOnBags}
+                        onReturnLookupDone={(calls, acct) => {
+                          if (acct) setAccount(acct);
+                          if (usingPersonalKey && calls > 0) {
+                            setLocalQuota(recordApiCalls(calls));
+                          }
+                        }}
                       />
                     ))}
                   </section>
@@ -740,7 +622,7 @@ export function CorridorApp() {
                     itineraries={filteredItineraries}
                     tripType={draft.tripType}
                     fallbackReturnDate={returnDate}
-                    showDates={windowDatesInSnapshot.length > 1}
+                    showDates={response.searchedDates.length > 1}
                     travelClass={draft.travelClass}
                     stopsLimit={clientFilters.stops}
                     currency={draft.currency}
@@ -754,13 +636,20 @@ export function CorridorApp() {
       </main>
 
       <footer className="app-footer">
-        <span>Corridor · Live Google Flights via SerpApi + GitHub Actions</span>
-        <span>Hosted on GitHub Pages · All filtering &amp; sorting runs on-device</span>
+        <span>Corridor · Live Google Flights via SerpApi + Cloudflare Workers</span>
+        <span>45-min edge cache · All post-search filtering runs on-device</span>
       </footer>
 
       {quotaModalOpen && (
         <ApiQuotaModal
-          snapshot={snapshot}
+          account={account}
+          accountError={accountError}
+          checkingAccount={checkingAccount}
+          serverMonthlyLimit={serverMonthlyLimit}
+          apiSettings={apiSettings}
+          localQuota={localQuota}
+          onSaveSettings={handleSaveApiSettings}
+          onCheckAccount={(k) => void checkLiveBalance(k)}
           onClose={() => setQuotaModalOpen(false)}
         />
       )}

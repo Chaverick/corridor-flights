@@ -90,6 +90,7 @@ export interface FlightItinerary {
   carbonDiffPercent?: number;
   isBestFlight?: boolean;
   isNextDayDeparture?: boolean;
+  departureToken?: string;
   googleFlightsUrl?: string;
 }
 
@@ -105,32 +106,26 @@ export interface SerpApiAccountInfo {
   thisMonthUsage: number;
   planSearchesLeft: number;
   totalSearchesLeft: number;
+  source?: "personal" | "server";
 }
 
-export interface LiveCorridorSnapshot {
-  origins: string[];
-  destinations: string[];
-  searchedDates: string[];
-  tripType: TripType;
-  tripLengthDays?: number;
-  stops: StopsLimit;
-  maxDurationMinutes: number | null;
-  currency: CurrencyCode;
+export interface LiveSearchResponse {
   itineraries: FlightItinerary[];
+  searchedDates: string[];
+  cachedBatches: number;
+  apiCallsUsed: number;
+  batchesRun: number;
   priceInsights: PriceInsights | null;
   warnings: string[];
-  apiCallsUsed: number;
-  fetchedAt: string;
+  account: SerpApiAccountInfo | null;
+  searchedAt: string;
 }
 
-export interface LiveFlightSnapshot {
-  version: number;
-  updatedAt: string;
-  usdToInrRate: number;
-  monthlyLimit: number;
-  callsUsedLastRun: number;
-  account: SerpApiAccountInfo;
-  corridors: Record<string, LiveCorridorSnapshot | null>;
+export interface ReturnFlightsResponse {
+  returns: FlightItinerary[];
+  cached: boolean;
+  apiCallsUsed: number;
+  account: SerpApiAccountInfo | null;
 }
 
 export interface ClientFilters {

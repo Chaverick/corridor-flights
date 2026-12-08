@@ -8,7 +8,7 @@ interface HeaderProps {
   theme: "light" | "dark";
   onToggleTheme: () => void;
   account: SerpApiAccountInfo | null;
-  updatedAt: string | null;
+  monthlyLimit: number;
   onOpenQuotaModal: () => void;
 }
 
@@ -16,16 +16,12 @@ export function Header({
   theme,
   onToggleTheme,
   account,
-  updatedAt,
+  monthlyLimit,
   onOpenQuotaModal,
 }: HeaderProps) {
   const quotaLabel = account
     ? `Live · ${account.totalSearchesLeft} / ${account.searchesPerMonth} left`
-    : "Live quota";
-
-  const updatedLabel = updatedAt
-    ? new Date(updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })
-    : "";
+    : `Live · ${monthlyLimit} cap`;
 
   return (
     <header className="top-header">
@@ -44,11 +40,7 @@ export function Header({
             id="open-api-settings-btn"
             className="status-pill status-pill--clickable status-pill--sage tabular"
             onClick={onOpenQuotaModal}
-            title={
-              updatedLabel
-                ? `Live Google Flights data synced ${updatedLabel}. Click to view SerpApi quota or refresh custom dates.`
-                : "View live SerpApi quota and refresh options"
-            }
+            title="Live SerpApi quota & optional personal API key settings"
           >
             <IconKey size={13} />
             <span>{quotaLabel}</span>

@@ -1,24 +1,19 @@
-# Corridor — Live US ↔ India Multi-Hub Flight Search
+# Corridor — Calm Country-to-City Live Flight Search
 
-A calm, mobile-friendly live flight search web app for frequent **US ↔ India** travelers, hosted 100% on **GitHub Pages** (`https://chaverick.github.io/corridor-flights/`) with live Google Flights data powered by **SerpApi + GitHub Actions**.
+A calm, mobile-friendly live flight search web app hosted on **GitHub Pages** (`https://chaverick.github.io/corridor-flights/`) backed by a free **Cloudflare Worker** (`worker/src/index.ts`) querying **SerpApi Google Flights** live on demand.
 
-## How It Works (Zero External Hosting Needed)
+## Features
 
-- **Live Multi-Hub Google Flights Fares:** [scripts/fetch-live-flights.mjs](scripts/fetch-live-flights.mjs) queries SerpApi's Google Flights API using single-call 7-airport fan-out (`DEL,BOM,AMD,BLR,HYD,MAA,CCU` ↔ `JFK,EWR`) across multiple dates and publishes a compact live snapshot (`public/data/flights-snapshot.json`).
-- **Automated + On-Demand GitHub Actions:**
-  - `.github/workflows/refresh-flights.yml` automatically refreshes live fares every 3 days (~60 calls/month out of SerpApi's 250/month free tier) using your encrypted `SERPAPI_API_KEY` GitHub Actions secret.
-  - Trigger **Refresh Live Google Flights** on demand from GitHub Actions anytime to fetch live fares for any custom start date (1–5 consecutive dates, one-way or round-trip).
-  - `.github/workflows/deploy-pages.yml` builds the static export and deploys automatically to GitHub Pages.
-- **Zero-Call Client-Side Filtering & Saved Presets:**
-  - Compact inline preset switcher (`India → NYC`, `NYC → India`, `West India → NYC`, plus custom presets saved in `localStorage`).
-  - Toggle airports inline, switch `USD $` ↔ `INR ₹`, filter midnight wrap-around departures (`23:00–04:00` + next-day `00:00–04:00`), exclude transit-visa hubs (`LHR, CDG, FRA, AMS, YYZ`), sort by best balance / cheapest / fastest, or switch between **Unified list** and **By departure city** — all instantaneously with 0 API calls.
-  - Every itinerary card includes direct 1-click **Open on Google Flights** and **Check on Skyscanner** links.
-- **Warm Paper & Editorial Dark Aesthetic:** Designed to match [`Chaverick/Still-Rhythm`](https://github.com/Chaverick/Still-Rhythm) with `Newsreader` + `Inter`, tabular numerals, terracotta accents, sage badges, and persisted light/dark mode.
+- **1-Tap Live Google Flights Search Across Any Country × City:** Pick any Country/Region or search any City/IATA code worldwide on both **From** and **To**, set a **Target date** with independent **Earlier (`−m days`)** and **Later (`+n days`)** flexibility, and tap **Search flights** for live Google Flights results in ~2–3 seconds.
+- **Single-Call Multi-Origin Fan-Out:** Passes up to 7 departure airports and 7 destination airports in one SerpApi call (automatically batching >7 airports into minimal chunks of 7 and deduplicating).
+- **Saved Travel Presets (`localStorage`):** Compact inline preset switcher (`India → NYC`, `NYC → India`, `West India → NYC`, plus your own custom presets saved inline).
+- **Midnight Wrap-Around Departure Window:** Handles late-night windows like `23:00–04:00` cleanly across midnight, with zero-extra-call early-AM linking across consecutive dates.
+- **Round-Trip On-Demand Return Legs:** Displays outbound options first and loads matching live return legs only when clicked via SerpApi's `departure_token`.
+- **Quota Protection & 45-Min Edge Cache:** Cloudflare edge cache (`caches.default`, 45m TTL per date) serves repeated or overlapping queries for **0 API calls**. Header shows real live remaining SerpApi searches via the 0-credit `/account.json` endpoint, and supports both a server-enforced monthly cap (`SERPAPI_MONTHLY_LIMIT=250`) and optional per-searcher personal SerpApi keys.
+- **Zero-Call Client-Side Refinement & Direct Verification Links:** Filter by date chips, departure hub chips, stops, max trip duration, departure window, transit-visa hub exclusions (`LHR, CDG, FRA, AMS, YYZ`), or airlines, and switch between **Unified list** and **By departure city** with 0 extra API calls. Every card links directly to **Google Flights** and **Skyscanner**.
+- **Warm Paper & Editorial Dark Aesthetic:** Styled to match [`Chaverick/Still-Rhythm`](https://github.com/Chaverick/Still-Rhythm) with `Newsreader` + `Inter`, tabular numerals, terracotta accents, sage badges, and persisted light/dark mode.
 
-## Local Development
+## Architecture
 
-```bash
-npm install
-SERPAPI_API_KEY=your_key npm run fetch-flights
-npm run dev
-```
+- **Frontend (`src/`):** Static Next.js export deployed automatically to GitHub Pages via `.github/workflows/deploy-pages.yml`.
+- **Live Backend (`worker/`):** Cloudflare Worker holding `SERPAPI_API_KEY` as an encrypted secret, handling CORS, multi-origin batching, multi-date parallel queries, 45-min edge caching, and round-trip return-leg lookups.

@@ -10,10 +10,13 @@ import {
   searchAirports,
 } from "@/lib/airports";
 import {
+  addDaysToIsoDate,
+  diffDaysBetweenIsoDates,
   expandAsymmetricDates,
   formatDateShort,
   formatHourShort,
   isWrapAroundWindow,
+  MAX_AIRPORTS_PER_SERPAPI_CALL,
 } from "@/lib/flight-utils";
 import type {
   CurrencyCode,
@@ -22,12 +25,10 @@ import type {
   TravelPreset,
   TripType,
 } from "@/lib/types";
-import { REFRESH_WORKFLOW_URL } from "./ApiQuotaModal";
 import {
   IconCheck,
   IconChevronDown,
   IconChevronUp,
-  IconExternal,
   IconPlus,
   IconSearch,
   IconSliders,
@@ -40,12 +41,11 @@ interface SearchComposerProps {
   activePresetId: string;
   draft: TravelPreset;
   isDirty: boolean;
-  availableLiveDates: string[];
   outboundDate: string;
   minusDays: number;
   plusDays: number;
   returnDate: string;
-  fetchedAt: string | null;
+  loading: boolean;
   searchFeedback: string | null;
   onSelectPreset: (preset: TravelPreset) => void;
   onChangeDraft: (updater: (prev: TravelPreset) => TravelPreset) => void;
@@ -94,7 +94,6 @@ function HubFieldBox({
     );
   }, [codes]);
 
-  // Show active codes + sibling codes from the matched country/region so users can toggle hubs on/off cleanly
   const paletteCodes = useMemo(() => {
     const groupMatch = HUB_GROUPS.find((g) => g.codes.some((c) => codes.includes(c)));
     const base = groupMatch ? groupMatch.codes : [];
@@ -226,12 +225,11 @@ export function SearchComposer({
   activePresetId,
   draft,
   isDirty,
-  availableLiveDates,
   outboundDate,
   minusDays,
   plusDays,
   returnDate,
-  fetchedAt,
+  loading,
   searchFeedback,
   onSelectPreset,
   onChangeDraft,
@@ -256,11 +254,37 @@ export function SearchComposer({
   );
 
   const selectedDates = useMemo(
-    () => expandAsymmetricDates(outboundDate, minusDays, plusDays),
+    () => expandAsymmetricDates(outboundDate, minusDays, plusDays).slice(0, 7),
     [outboundDate, minusDays, plusDays]
   );
 
   const wrapAround = isWrapAroundWindow(draft.departureWindow);
+
+  const tripLengthDays = useMemo(() => {
+    if (draft.tripType !== "round_trip" || !outboundDate || !returnDate) return 14;
+    return Math.max(1, diffDaysBetweenIsoDates(outboundDate, returnDate));
+  }, [draft.tripType, outboundDate, returnDate]);
+
+  // Exact live API call estimate matching our Worker's consecutive-date wrap-around optimization
+  const estimatedCalls = useMemo(() => {
+    const oBatches = Math.max(1, Math.ceil(draft.origins.length / MAX_AIRPORTS_PER_SERPAPI_CALL));
+    const dBatches = Math.max(1, Math.ceil(draft.destinations.length / MAX_AIRPORTS_PER_SERPAPI_CALL));
+    const basePerDate = oBatches * dBatches;
+    const includeNextDay = wrapAround && draft.departureWindow.includeNextDayEarlyMorning;
+    if (!includeNextDay) return selectedDates.length * basePerDate;
+    if (draft.tripType === "one_way") {
+      // Consecutive dates reuse date+1; only the final date needs an extra early-AM call
+      return (selectedDates.length + 1) * basePerDate;
+    }
+    return selectedDates.length * 2 * basePerDate;
+  }, [
+    draft.origins.length,
+    draft.destinations.length,
+    draft.tripType,
+    draft.departureWindow.includeNextDayEarlyMorning,
+    wrapAround,
+    selectedDates.length,
+  ]);
 
   const handleSwap = () => {
     onChangeDraft((prev) => ({
@@ -294,10 +318,6 @@ export function SearchComposer({
     setNewPresetName("");
     setSavingNew(false);
   };
-
-  const syncedAgo = fetchedAt
-    ? new Date(fetchedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })
-    : "";
 
   return (
     <section className="composer-shell" aria-label="Flight search composer and presets">
@@ -440,7 +460,7 @@ export function SearchComposer({
         />
       </div>
 
-      {/* Row 2: Trip Type, Anchor Date, -m Days, +n Days, Return Date, Currency */}
+      {/* Row 2: Trip Type, Target Date, -m Days, +n Days, Return Date, Currency */}
       <div className="composer-row">
         <div className="control-group">
           <span className="control-label">Trip</span>
@@ -495,8 +515,6 @@ export function SearchComposer({
             <option value={1}>−1 day</option>
             <option value={2}>−2 days</option>
             <option value={3}>−3 days</option>
-            <option value={4}>−4 days</option>
-            <option value={5}>−5 days</option>
           </select>
         </div>
 
@@ -514,15 +532,13 @@ export function SearchComposer({
             <option value={1}>+1 day</option>
             <option value={2}>+2 days</option>
             <option value={3}>+3 days</option>
-            <option value={4}>+4 days</option>
-            <option value={5}>+5 days</option>
           </select>
         </div>
 
         {draft.tripType === "round_trip" && (
           <div className="control-group">
             <label htmlFor="return-date-input" className="control-label">
-              Return date
+              Return date ({tripLengthDays}d trip)
             </label>
             <input
               id="return-date-input"
@@ -560,47 +576,22 @@ export function SearchComposer({
         </div>
       </div>
 
-      {/* Selected date window preview + live availability tags */}
-      <div className="date-range-preview tabular">
-        <span>
-          Window ({selectedDates.length}{" "}
-          {selectedDates.length === 1 ? "date" : "dates"}):
-        </span>
-        {selectedDates.map((d) => {
-          const isSynced = availableLiveDates.includes(d);
-          return (
-            <span
-              key={d}
-              className={`date-preview-chip ${isSynced ? "date-preview-chip--active" : ""}`}
-              title={
-                isSynced
-                  ? "Live Google Flights data ready"
-                  : "Not in current static GitHub Pages snapshot"
-              }
-            >
+      {/* Selected date window preview */}
+      {selectedDates.length > 1 && (
+        <div className="date-range-preview tabular">
+          <span>
+            Searching {selectedDates.length} dates:
+          </span>
+          {selectedDates.map((d) => (
+            <span key={d} className="date-preview-chip">
               {formatDateShort(d)}
-              {isSynced ? " · live" : ""}
+              {draft.tripType === "round_trip"
+                ? ` → ${formatDateShort(addDaysToIsoDate(d, tripLengthDays))}`
+                : ""}
             </span>
-          );
-        })}
-        <a
-          href={REFRESH_WORKFLOW_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-link-btn"
-          style={{
-            fontSize: 12,
-            marginLeft: 4,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 3,
-            textDecoration: "none",
-          }}
-        >
-          <span>Sync new dates</span>
-          <IconExternal size={11} />
-        </a>
-      </div>
+          ))}
+        </div>
+      )}
 
       {/* Row 3: Core Preset Filters Inline + Collapsible More Filters */}
       <div className="composer-constraints-row">
@@ -679,7 +670,7 @@ export function SearchComposer({
           {wrapAround && (
             <label
               className="inline-checkbox-label tabular"
-              title="Also include 00:00–04:00 departures from the next calendar morning"
+              title="Also pull 00:00–04:00 departures from the next calendar morning"
             >
               <input
                 type="checkbox"
@@ -772,7 +763,7 @@ export function SearchComposer({
           <div className="form-grid-3">
             <div className="form-field">
               <label htmlFor="adv-cabin" className="control-label">
-                Cabin class (for deep links)
+                Cabin class
               </label>
               <select
                 id="adv-cabin"
@@ -793,14 +784,90 @@ export function SearchComposer({
             </div>
 
             <div className="form-field">
+              <label htmlFor="adv-layover-min" className="control-label">
+                Min / Max layover (hours)
+              </label>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  id="adv-layover-min"
+                  type="number"
+                  min={0.5}
+                  max={24}
+                  step={0.5}
+                  className="field-input tabular"
+                  style={{ width: "50%" }}
+                  placeholder="Min"
+                  value={
+                    draft.layoverMinMinutes !== null
+                      ? String(+(draft.layoverMinMinutes / 60).toFixed(1))
+                      : ""
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value.trim() ? Number(e.target.value) : null;
+                    onChangeDraft((prev) => ({
+                      ...prev,
+                      layoverMinMinutes:
+                        v !== null && Number.isFinite(v) ? Math.round(v * 60) : null,
+                    }));
+                  }}
+                />
+                <input
+                  aria-label="Max layover hours"
+                  type="number"
+                  min={1}
+                  max={24}
+                  step={0.5}
+                  className="field-input tabular"
+                  style={{ width: "50%" }}
+                  placeholder="Max"
+                  value={
+                    draft.layoverMaxMinutes !== null
+                      ? String(+(draft.layoverMaxMinutes / 60).toFixed(1))
+                      : ""
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value.trim() ? Number(e.target.value) : null;
+                    onChangeDraft((prev) => ({
+                      ...prev,
+                      layoverMaxMinutes:
+                        v !== null && Number.isFinite(v) ? Math.round(v * 60) : null,
+                    }));
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="adv-bags" className="control-label">
+                Carry-on bag
+              </label>
+              <select
+                id="adv-bags"
+                className="field-select"
+                value={draft.carryOnBags}
+                onChange={(e) =>
+                  onChangeDraft((prev) => ({
+                    ...prev,
+                    carryOnBags: Number(e.target.value),
+                  }))
+                }
+              >
+                <option value={1}>1 carry-on included</option>
+                <option value={0}>Not required</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="form-grid-2">
+            <div className="form-field">
               <label htmlFor="adv-inc-airlines" className="control-label">
-                Only airlines (optional)
+                Only airlines / alliance (optional)
               </label>
               <input
                 id="adv-inc-airlines"
                 type="text"
                 className="field-input"
-                placeholder="e.g. QR, EK, AI, EY"
+                placeholder="e.g. QR, EK, AI, EY or ONEWORLD"
                 value={draft.includeAirlines.join(", ")}
                 onChange={(e) => {
                   const inc = normalizeAirlineList(e.target.value);
@@ -815,7 +882,7 @@ export function SearchComposer({
 
             <div className="form-field">
               <label htmlFor="adv-exc-airlines" className="control-label">
-                Exclude airlines
+                Exclude airlines (if above is empty)
               </label>
               <input
                 id="adv-exc-airlines"
@@ -836,17 +903,19 @@ export function SearchComposer({
         </div>
       )}
 
-      {/* Single Primary Footer Bar with ONE Search Button */}
+      {/* Single Primary Footer Bar with ONE Live Search Button */}
       <div className="composer-footer">
         <div className="composer-footer-left">
           <div className="quota-estimate-note tabular">
+            <span>Est. live cost:</span>
+            <strong>
+              {estimatedCalls} {estimatedCalls === 1 ? "API call" : "API calls"}
+            </strong>
             <span>
-              {availableLiveDates.length > 0
-                ? "Live Google Flights loaded"
-                : "Custom route ready"}
+              ({draft.origins.length}→{draft.destinations.length} hubs
+              {selectedDates.length > 1 ? ` · ${selectedDates.length} dates` : ""})
             </span>
-            {syncedAgo && availableLiveDates.length > 0 && <strong>· synced {syncedAgo}</strong>}
-            <span style={{ color: "var(--ink-muted)" }}>· 0 API calls to filter</span>
+            <span style={{ color: "var(--ink-muted)" }}>· 45m edge cache = 0 calls</span>
           </div>
 
           {searchFeedback && (
@@ -861,9 +930,16 @@ export function SearchComposer({
           id="search-flights-btn"
           className="btn btn-primary btn-lg"
           onClick={onSearch}
+          disabled={loading}
         >
           <IconSearch size={15} />
-          <span>Search flights</span>
+          <span>
+            {loading
+              ? `Searching ${selectedDates.length} ${
+                  selectedDates.length === 1 ? "date" : "dates"
+                }…`
+              : `Search flights · ${estimatedCalls} ${estimatedCalls === 1 ? "call" : "calls"}`}
+          </span>
         </button>
       </div>
     </section>

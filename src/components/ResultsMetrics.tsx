@@ -11,8 +11,8 @@ interface ResultsMetricsProps {
   searchedDatesCount: number;
   currency: CurrencyCode;
   priceInsights: PriceInsights | null;
-  fetchedAt: string | null;
-  convertPrice: (price: number, srcCurrency: CurrencyCode) => number;
+  cachedBatches: number;
+  apiCallsUsed: number;
 }
 
 export function ResultsMetrics({
@@ -21,8 +21,8 @@ export function ResultsMetrics({
   searchedDatesCount,
   currency,
   priceInsights,
-  fetchedAt,
-  convertPrice,
+  cachedBatches,
+  apiCallsUsed,
 }: ResultsMetricsProps) {
   const cheapest =
     filtered.length > 0
@@ -40,36 +40,32 @@ export function ResultsMetrics({
 
   const activeHubs = new Set(filtered.map((f) => f.originCode)).size;
 
-  const syncedLabel = fetchedAt
-    ? new Date(fetchedAt).toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-      })
-    : "Live";
-
   const insightValue = (() => {
     if (priceInsights?.typicalPriceRange) {
       const [low, high] = priceInsights.typicalPriceRange;
-      return `${formatPrice(convertPrice(low, "USD"), currency)}–${formatPrice(
-        convertPrice(high, "USD"),
-        currency
-      )}`;
+      return `${formatPrice(low, currency)}–${formatPrice(high, currency)}`;
     }
-    return `Live · ${syncedLabel}`;
+    return apiCallsUsed === 0 && cachedBatches > 0 ? "Edge cached" : "Live";
   })();
 
-  const insightSub = priceInsights?.priceLevel
-    ? `Google Flights typical · currently ${priceInsights.priceLevel}`
-    : "Real Google Flights fares via SerpApi";
+  const insightSub = (() => {
+    if (apiCallsUsed === 0 && cachedBatches > 0) {
+      return "Served from 45m Cloudflare edge cache (0 calls)";
+    }
+    if (priceInsights?.priceLevel) {
+      return `Google Flights typical · currently ${priceInsights.priceLevel}`;
+    }
+    return `${apiCallsUsed} live ${apiCallsUsed === 1 ? "call" : "calls"}${
+      cachedBatches > 0 ? ` · ${cachedBatches} cached` : ""
+    }`;
+  })();
 
   return (
     <section className="metrics-strip" aria-label="Search summary metrics">
       <div className="metric-item">
         <span className="metric-label">Lowest matching fare</span>
         <span className="metric-value tabular">
-          {cheapest
-            ? formatPrice(convertPrice(cheapest.price, cheapest.currency), currency)
-            : "—"}
+          {cheapest ? formatPrice(cheapest.price, currency) : "—"}
         </span>
         <span className="metric-sub">
           {cheapest
