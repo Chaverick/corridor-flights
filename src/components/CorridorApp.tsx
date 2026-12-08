@@ -23,7 +23,6 @@ import {
 } from "@/lib/presets";
 import type {
   ClientFilters,
-  FeedbackPin,
   FeedbackSearchContext,
   LiveSearchResponse,
   MonthlyQuotaState,
@@ -37,7 +36,6 @@ import type {
 import { computeOptimalInsights, type InsightAction } from "@/lib/insights";
 import { ApiQuotaModal } from "./ApiQuotaModal";
 import { ClientFilterBar } from "./ClientFilterBar";
-import { FeedbackOverlay } from "./FeedbackOverlay";
 import { FlightCard } from "./FlightCard";
 import { GroupedCityView } from "./GroupedCityView";
 import { Header } from "./Header";
@@ -125,8 +123,7 @@ export function CorridorApp() {
   const [lastFetchedStops, setLastFetchedStops] = useState<StopsLimit>(DEFAULT_PRESETS[0].stops);
 
   const [feedbackMode, setFeedbackMode] = useState<boolean>(false);
-  const [feedbackPins, setFeedbackPins] = useState<FeedbackPin[]>([]);
-  const [loadingFeedbackPins, setLoadingFeedbackPins] = useState<boolean>(false);
+  const [openFeedbackCount, setOpenFeedbackCount] = useState<number>(0);
 
   const initializedRef = useRef(false);
   const resultsRef = useRef<HTMLDivElement | null>(null);
@@ -138,11 +135,6 @@ export function CorridorApp() {
 
   const isDirty = useMemo(() => presetsDiffer(activePreset, draft), [activePreset, draft]);
   const usingPersonalKey = apiSettings.personalApiKey.trim().length > 8;
-
-  const openFeedbackCount = useMemo(
-    () => feedbackPins.filter((p) => p.status === "open").length,
-    [feedbackPins]
-  );
 
   const feedbackSearchContext = useMemo<FeedbackSearchContext>(() => {
     const originsPreview =
@@ -165,19 +157,62 @@ export function CorridorApp() {
     };
   }, [draft.origins, draft.destinations, draft.stops, outboundDate, minusDays, plusDays, response]);
 
-  const fetchFeedbackPins = useCallback(async () => {
-    setLoadingFeedbackPins(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/feedback`);
-      const data = (await res.json()) as { ok?: boolean; pins?: FeedbackPin[] };
-      if (res.ok && Array.isArray(data.pins)) {
-        setFeedbackPins(data.pins);
-      }
-    } catch {
-      // Ignore offline/network failures silently
-    } finally {
-      setLoadingFeedbackPins(false);
-    }
+  const feedbackContextRef = useRef<FeedbackSearchContext>(feedbackSearchContext);
+  feedbackContextRef.current = feedbackSearchContext;
+
+  // Bridge live search context and header badge count to the shared Select2Feedback widget
+  useEffect(() => {
+    type S2FApi = {
+      element: HTMLElement | null;
+      open: () => void;
+      close: () => void;
+      toggle: () => void;
+      setContext: (fn: () => Record<string, string | number | undefined>) => void;
+    };
+
+    const bindWidget = () => {
+      const api = (window as unknown as { Select2Feedback?: S2FApi }).Select2Feedback;
+      const el = api?.element ?? document.querySelector("select2-feedback");
+      if (!api || !el) return null;
+
+      api.setContext(() => ({
+        route: feedbackContextRef.current.route,
+        date: feedbackContextRef.current.date,
+        stops: feedbackContextRef.current.stops,
+        resultsCount: feedbackContextRef.current.resultsCount,
+      }));
+
+      const onActiveChange = (e: Event) => {
+        const detail = (e as CustomEvent<{ active: boolean }>).detail;
+        setFeedbackMode(Boolean(detail?.active));
+      };
+      const onPinsChange = (e: Event) => {
+        const detail = (e as CustomEvent<{ openCount: number }>).detail;
+        if (typeof detail?.openCount === "number") {
+          setOpenFeedbackCount(detail.openCount);
+        }
+      };
+
+      el.addEventListener("s2f:active-change", onActiveChange);
+      el.addEventListener("s2f:pins-change", onPinsChange);
+      return () => {
+        el.removeEventListener("s2f:active-change", onActiveChange);
+        el.removeEventListener("s2f:pins-change", onPinsChange);
+      };
+    };
+
+    let cleanup = bindWidget();
+    const timer = cleanup
+      ? null
+      : window.setInterval(() => {
+          cleanup = bindWidget();
+          if (cleanup && timer !== null) window.clearInterval(timer);
+        }, 250);
+
+    return () => {
+      if (timer !== null) window.clearInterval(timer);
+      cleanup?.();
+    };
   }, []);
 
   const checkLiveBalance = useCallback(async (overridePersonalKey?: string) => {
@@ -253,17 +288,14 @@ export function CorridorApp() {
         setResponse(restoredResult);
       }
 
-      await Promise.all([
-        checkLiveBalance(loadedSettings.personalApiKey),
-        fetchFeedbackPins(),
-      ]);
+      await checkLiveBalance(loadedSettings.personalApiKey);
     }
 
     void hydrate();
     return () => {
       cancelled = true;
     };
-  }, [checkLiveBalance, fetchFeedbackPins]);
+  }, [checkLiveBalance]);
 
   const handleToggleTheme = () => {
     const next: "light" | "dark" = theme === "dark" ? "light" : "dark";
@@ -519,11 +551,7 @@ export function CorridorApp() {
         feedbackMode={feedbackMode}
         openFeedbackCount={openFeedbackCount}
         onToggleFeedbackMode={() => {
-          setFeedbackMode((prev) => {
-            const next = !prev;
-            if (next) void fetchFeedbackPins();
-            return next;
-          });
+          (window as unknown as { Select2Feedback?: { toggle: () => void } }).Select2Feedback?.toggle();
         }}
       />
 
@@ -772,25 +800,13 @@ export function CorridorApp() {
             data-feedback-ui="true"
             className="footer-feedback-link"
             onClick={() => {
-              setFeedbackMode(true);
-              void fetchFeedbackPins();
+              (window as unknown as { Select2Feedback?: { open: () => void } }).Select2Feedback?.open();
             }}
           >
             Leave pinned feedback
           </button>
         </div>
       </footer>
-
-      <FeedbackOverlay
-        apiBase={API_BASE}
-        active={feedbackMode}
-        onExit={() => setFeedbackMode(false)}
-        pins={feedbackPins}
-        loadingPins={loadingFeedbackPins}
-        onPinsChange={setFeedbackPins}
-        searchContext={feedbackSearchContext}
-        theme={theme}
-      />
 
       {quotaModalOpen && (
         <ApiQuotaModal
