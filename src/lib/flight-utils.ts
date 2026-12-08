@@ -1,3 +1,4 @@
+import { buildExactGoogleFlightsUrl } from "./google-flights-tfs";
 import type {
   ClientFilters,
   CurrencyCode,
@@ -240,6 +241,13 @@ function toSkyscannerDate(isoDate: string): string {
   return clean.slice(2, 8);
 }
 
+function buildSkyscannerTimeWindow(timeStr: string): string {
+  const mins = parseTimeToMinutes(timeStr);
+  const start = Math.max(0, Math.floor((mins - 45) / 15) * 15);
+  const end = Math.min(1439, Math.ceil((mins + 45) / 15) * 15);
+  return `${start}-${Math.max(start + 30, end)}`;
+}
+
 export function buildSkyscannerUrl(params: {
   origin: string;
   destination: string;
@@ -248,6 +256,9 @@ export function buildSkyscannerUrl(params: {
   tripType: TripType;
   travelClass: TravelClass;
   stops: StopsLimit;
+  currency?: CurrencyCode;
+  itinerary?: FlightItinerary;
+  returnItinerary?: FlightItinerary;
 }): string {
   const origin = params.origin.toLowerCase();
   const dest = params.destination.toLowerCase();
@@ -259,14 +270,59 @@ export function buildSkyscannerUrl(params: {
     4: "first",
   };
   const cabin = cabinMap[params.travelClass] ?? "economy";
-  const preferDirects = params.stops === 1 ? "true" : "false";
+  const isRoundTrip = params.tripType === "round_trip" && Boolean(params.returnDate);
 
   const datePath =
-    params.tripType === "round_trip" && params.returnDate
+    isRoundTrip && params.returnDate
       ? `${outDate}/${toSkyscannerDate(params.returnDate)}`
       : outDate;
 
-  return `https://www.skyscanner.com/transport/flights/${origin}/${dest}/${datePath}/?adults=1&cabinclass=${cabin}&preferdirects=${preferDirects}`;
+  const query = new URLSearchParams({
+    adults: "1",
+    cabinclass: cabin,
+    outboundaltsenabled: "false",
+    inboundaltsenabled: "false",
+    sortby: "cheapest",
+  });
+
+  if (params.currency) {
+    query.set("currency", params.currency);
+  }
+
+  if (params.itinerary) {
+    const it = params.itinerary;
+    query.set("preferdirects", it.stops === 0 ? "true" : "false");
+
+    const airlineCodes = Array.from(
+      new Set(
+        it.legs
+          .map((l) => l.airlineCode.trim().toUpperCase())
+          .filter((c) => /^[A-Z0-9]{2}$/.test(c))
+      )
+    );
+    if (airlineCodes.length > 0 && airlineCodes.length <= 3) {
+      query.set("airlines", airlineCodes.join(","));
+    }
+
+    const outWindow = buildSkyscannerTimeWindow(it.departureTime);
+    if (isRoundTrip) {
+      const retWindow = params.returnItinerary
+        ? buildSkyscannerTimeWindow(params.returnItinerary.departureTime)
+        : "0-1439";
+      query.set("departure-times", `${outWindow},${retWindow}`);
+    } else {
+      query.set("departure-times", outWindow);
+    }
+
+    if (it.totalDurationMinutes > 0) {
+      const maxDur = Math.ceil((it.totalDurationMinutes + 60) / 30) * 30;
+      query.set("duration", String(maxDur));
+    }
+  } else {
+    query.set("preferdirects", params.stops === 1 ? "true" : "false");
+  }
+
+  return `https://www.skyscanner.com/transport/flights/${origin}/${dest}/${datePath}/?${query.toString()}`;
 }
 
 export function buildGoogleFlightsUrl(params: {
@@ -276,7 +332,21 @@ export function buildGoogleFlightsUrl(params: {
   returnDate?: string;
   tripType: TripType;
   currency: CurrencyCode;
+  travelClass?: TravelClass;
+  itinerary?: FlightItinerary;
+  returnItinerary?: FlightItinerary;
 }): string {
+  if (params.itinerary) {
+    return buildExactGoogleFlightsUrl({
+      itinerary: params.itinerary,
+      returnItinerary: params.returnItinerary,
+      returnDate: params.tripType === "round_trip" ? params.returnDate : undefined,
+      tripType: params.tripType,
+      travelClass: params.travelClass ?? 1,
+      currency: params.currency,
+    });
+  }
+
   const { origin, destination, outboundDate, returnDate, tripType, currency } = params;
   const queryParts =
     tripType === "round_trip" && returnDate

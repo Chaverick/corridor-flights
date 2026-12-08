@@ -90,7 +90,9 @@ export function GroupedCityView({
                   outboundDate: flight.departureDate,
                   returnDate: tripType === "round_trip" ? effRet : undefined,
                   tripType,
+                  travelClass,
                   currency,
+                  itinerary: flight,
                 });
 
                 const sUrl = buildSkyscannerUrl({
@@ -101,6 +103,8 @@ export function GroupedCityView({
                   tripType,
                   travelClass,
                   stops: stopsLimit,
+                  currency,
+                  itinerary: flight,
                 });
 
                 return (

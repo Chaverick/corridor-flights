@@ -2836,3 +2836,160 @@ body[data-feedback-picking="true"] [data-feedback-ui="true"] textarea {
     font-size: 11.5px;
   }
 }
+
+/* ==========================================================================
+   Optimal Tradeoffs & Savings Insights Panel
+   ========================================================================== */
+
+.insights-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.insights-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.insights-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.insights-kicker {
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.insights-sub {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.insights-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+  gap: 10px;
+}
+
+.insight-card {
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.insight-card--savings {
+  border-color: color-mix(in srgb, var(--sage) 28%, var(--border));
+  background: color-mix(in srgb, var(--sage) 5%, var(--bg));
+}
+
+.insight-card--sweetspot {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg));
+}
+
+.insight-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.insight-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.insight-badge--savings {
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+.insight-badge--sweetspot {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.insight-badge--tip {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.insight-action-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.insight-action-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.insight-headline {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.32;
+}
+
+.insight-detail {
+  margin: 0;
+  font-size: 12.25px;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+}
+
+.return-option-price-col {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@media (max-width: 639px) {
+  .insights-panel {
+    padding: 14px;
+  }
+
+  .insights-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .return-option-price-col {
+    justify-content: space-between;
+  }
+}

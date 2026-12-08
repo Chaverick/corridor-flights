@@ -29,10 +29,12 @@ import type {
   MonthlyQuotaState,
   SerpApiAccountInfo,
   SortOption,
+  StopsLimit,
   TravelPreset,
   UserApiSettings,
   ViewMode,
 } from "@/lib/types";
+import { computeOptimalInsights, type InsightAction } from "@/lib/insights";
 import { ApiQuotaModal } from "./ApiQuotaModal";
 import { ClientFilterBar } from "./ClientFilterBar";
 import { FeedbackOverlay } from "./FeedbackOverlay";
@@ -40,6 +42,7 @@ import { FlightCard } from "./FlightCard";
 import { GroupedCityView } from "./GroupedCityView";
 import { Header } from "./Header";
 import { IconPlane } from "./Icons";
+import { OptimalInsights } from "./OptimalInsights";
 import { ResultsMetrics } from "./ResultsMetrics";
 import { SearchComposer } from "./SearchComposer";
 
@@ -119,6 +122,7 @@ export function CorridorApp() {
   );
   const [sortBy, setSortBy] = useState<SortOption>("best");
   const [viewMode, setViewMode] = useState<ViewMode>("ranked");
+  const [lastFetchedStops, setLastFetchedStops] = useState<StopsLimit>(DEFAULT_PRESETS[0].stops);
 
   const [feedbackMode, setFeedbackMode] = useState<boolean>(false);
   const [feedbackPins, setFeedbackPins] = useState<FeedbackPin[]>([]);
@@ -402,6 +406,7 @@ export function CorridorApp() {
       }
 
       setResponse(json);
+      setLastFetchedStops(draft.stops);
       if (json.account) {
         setAccount(json.account);
       }
@@ -436,6 +441,64 @@ export function CorridorApp() {
     if (!response) return [];
     return filterAndSortItineraries(response.itineraries, clientFilters, sortBy);
   }, [response, clientFilters, sortBy]);
+
+  const optimalInsights = useMemo(() => {
+    if (!response || response.itineraries.length === 0) return [];
+    return computeOptimalInsights({
+      allItineraries: response.itineraries,
+      filteredItineraries,
+      searchedDates: response.searchedDates,
+      anchorDate: outboundDate,
+      clientFilters,
+      fetchedStops: lastFetchedStops,
+      currency: draft.currency,
+    });
+  }, [
+    response,
+    filteredItineraries,
+    outboundDate,
+    clientFilters,
+    lastFetchedStops,
+    draft.currency,
+  ]);
+
+  const handleApplyInsightAction = (action: InsightAction) => {
+    switch (action.type) {
+      case "set_stops":
+        setClientFilters((prev) => ({ ...prev, stops: action.stops }));
+        break;
+      case "select_date":
+        setClientFilters((prev) => ({ ...prev, selectedDates: [action.date] }));
+        break;
+      case "select_origin":
+        setClientFilters((prev) => ({ ...prev, selectedOrigins: [action.origin] }));
+        setViewMode("ranked");
+        break;
+      case "clear_window":
+        setClientFilters((prev) => ({
+          ...prev,
+          departureWindow: {
+            enabled: false,
+            startHour: 0,
+            endHour: 23,
+            includeNextDayEarlyMorning: false,
+          },
+        }));
+        break;
+      case "set_max_duration":
+        setClientFilters((prev) => ({ ...prev, maxDurationMinutes: action.minutes }));
+        break;
+      case "enable_date_flex":
+        setMinusDays(action.minusDays);
+        setPlusDays(action.plusDays);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        break;
+      case "enable_any_stops_draft":
+        setDraft((prev) => ({ ...prev, stops: 0 }));
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        break;
+    }
+  };
 
   const handleIsolateOriginFromGroup = (originCode: string) => {
     setClientFilters((prev) => ({
@@ -540,6 +603,11 @@ export function CorridorApp() {
                   priceInsights={response.priceInsights}
                   cachedBatches={response.cachedBatches}
                   apiCallsUsed={response.apiCallsUsed}
+                />
+
+                <OptimalInsights
+                  insights={optimalInsights}
+                  onApplyAction={handleApplyInsightAction}
                 />
 
                 <ClientFilterBar

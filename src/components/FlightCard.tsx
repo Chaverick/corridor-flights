@@ -64,7 +64,9 @@ export function FlightCard({
     outboundDate: itinerary.departureDate,
     returnDate: tripType === "round_trip" ? effectiveReturnDate : undefined,
     tripType,
+    travelClass,
     currency,
+    itinerary,
   });
 
   const skyscannerUrl = buildSkyscannerUrl({
@@ -75,6 +77,8 @@ export function FlightCard({
     tripType,
     travelClass,
     stops: stopsLimit,
+    currency,
+    itinerary,
   });
 
   const layoverSummary = itinerary.layovers
@@ -372,44 +376,68 @@ export function FlightCard({
           )}
 
           {returnsData &&
-            returnsData.returns.slice(0, 6).map((ret) => (
-              <div key={ret.id} className="return-option-row">
-                <div
-                  className="tabular"
-                  style={{ fontWeight: 600, fontSize: 13.5, whiteSpace: "nowrap" }}
-                >
-                  {ret.departureTime} → {ret.arrivalTime}
-                  {ret.arrivalDayOffset > 0 && (
-                    <sup className="day-offset-sup">+{ret.arrivalDayOffset}</sup>
-                  )}
+            returnsData.returns.slice(0, 6).map((ret) => {
+              const pairGoogleUrl = buildGoogleFlightsUrl({
+                origin: itinerary.originCode,
+                destination: itinerary.destinationCode,
+                outboundDate: itinerary.departureDate,
+                returnDate: ret.departureDate || effectiveReturnDate,
+                tripType: "round_trip",
+                travelClass,
+                currency,
+                itinerary,
+                returnItinerary: ret,
+              });
+              return (
+                <div key={ret.id} className="return-option-row">
+                  <div
+                    className="tabular"
+                    style={{ fontWeight: 600, fontSize: 13.5, whiteSpace: "nowrap" }}
+                  >
+                    {ret.departureTime} → {ret.arrivalTime}
+                    {ret.arrivalDayOffset > 0 && (
+                      <sup className="day-offset-sup">+{ret.arrivalDayOffset}</sup>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                    <strong style={{ color: "var(--ink)" }}>{ret.airlines.join(" · ")}</strong>{" "}
+                    <span className="tabular" style={{ color: "var(--ink-muted)" }}>
+                      {ret.flightNumbers.join(", ")}
+                    </span>
+                  </div>
+                  <div className="tabular" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                    {formatDuration(ret.totalDurationMinutes)} ·{" "}
+                    {ret.stops === 0
+                      ? "Nonstop"
+                      : ret.layovers
+                          .map((l) => `${l.airportCode} ${formatDuration(l.durationMinutes)}`)
+                          .join(", ")}
+                  </div>
+                  <div className="return-option-price-col">
+                    <span
+                      className="tabular"
+                      style={{
+                        fontFamily: "var(--font-serif)",
+                        fontSize: 18,
+                        fontWeight: 500,
+                      }}
+                    >
+                      {formatPrice(ret.price, ret.currency)}
+                    </span>
+                    <a
+                      href={pairGoogleUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="verify-link verify-link--accent"
+                      title="Open this exact outbound + return itinerary on Google Flights"
+                    >
+                      <span>Book</span>
+                      <IconExternal size={11} />
+                    </a>
+                  </div>
                 </div>
-                <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                  <strong style={{ color: "var(--ink)" }}>{ret.airlines.join(" · ")}</strong>{" "}
-                  <span className="tabular" style={{ color: "var(--ink-muted)" }}>
-                    {ret.flightNumbers.join(", ")}
-                  </span>
-                </div>
-                <div className="tabular" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                  {formatDuration(ret.totalDurationMinutes)} ·{" "}
-                  {ret.stops === 0
-                    ? "Nonstop"
-                    : ret.layovers
-                        .map((l) => `${l.airportCode} ${formatDuration(l.durationMinutes)}`)
-                        .join(", ")}
-                </div>
-                <div
-                  className="tabular"
-                  style={{
-                    fontFamily: "var(--font-serif)",
-                    fontSize: 18,
-                    fontWeight: 500,
-                    textAlign: "right",
-                  }}
-                >
-                  {formatPrice(ret.price, ret.currency)}
-                </div>
-              </div>
-            ))}
+              );
+            })}
         </div>
       )}
     </article>
