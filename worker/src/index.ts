@@ -548,12 +548,20 @@ async function handleSearch(payload: SearchPayload, apiKey: string, source: "per
     }
   }
 
-  const results = await Promise.allSettled(
-    jobs.map(async (job) => {
-      const params: Record<string, string> = {
+  async function executeBatchJob(job: BatchJob): Promise<{
+    job: BatchJob;
+    data: Record<string, unknown>;
+    cached: boolean;
+  }[]> {
+    const buildParams = (
+      oList: string[],
+      dList: string[],
+      opts?: { dropBags?: boolean; dropTimes?: boolean }
+    ): Record<string, string> => {
+      const p: Record<string, string> = {
         engine: "google_flights",
-        departure_id: job.origins.join(","),
-        arrival_id: job.destinations.join(","),
+        departure_id: oList.join(","),
+        arrival_id: dList.join(","),
         outbound_date: job.queryDate,
         type: tripType === "round_trip" ? "1" : "2",
         travel_class: String(travelClass),
@@ -562,22 +570,92 @@ async function handleSearch(payload: SearchPayload, apiKey: string, source: "per
         gl: currency === "INR" ? "in" : "us",
         show_hidden: "true",
       };
-      if (job.returnDate) params.return_date = job.returnDate;
-      if (stops > 0) params.stops = String(stops);
-      if (maxDurationMinutes) params.max_duration = String(maxDurationMinutes);
+      if (job.returnDate) p.return_date = job.returnDate;
+      if (stops > 0) p.stops = String(stops);
+      if (maxDurationMinutes) p.max_duration = String(maxDurationMinutes);
       if (layoverMinMinutes !== null || layoverMaxMinutes !== null) {
-        params.layover_duration = `${layoverMinMinutes ?? 30},${layoverMaxMinutes ?? 1440}`;
+        p.layover_duration = `${layoverMinMinutes ?? 30},${layoverMaxMinutes ?? 1440}`;
       }
-      if (excludeConnections.length > 0) params.exclude_conns = excludeConnections.join(",");
-      if (includeAirlines.length > 0) params.include_airlines = includeAirlines.join(",");
-      else if (excludeAirlines.length > 0) params.exclude_airlines = excludeAirlines.join(",");
-      if (carryOnBags > 0) params.bags = String(carryOnBags);
-      if (job.outboundTimes) params.outbound_times = job.outboundTimes;
+      if (excludeConnections.length > 0) p.exclude_conns = excludeConnections.join(",");
+      if (includeAirlines.length > 0) p.include_airlines = includeAirlines.join(",");
+      else if (excludeAirlines.length > 0) p.exclude_airlines = excludeAirlines.join(",");
+      if (carryOnBags > 0 && !opts?.dropBags) p.bags = String(carryOnBags);
+      if (job.outboundTimes && !opts?.dropTimes) p.outbound_times = job.outboundTimes;
+      return p;
+    };
 
-      const { data, cached } = await callSerpApiWithEdgeCache(params, apiKey, "gf-search");
-      return { job, data, cached };
-    })
-  );
+    try {
+      const { data, cached } = await callSerpApiWithEdgeCache(
+        buildParams(job.origins, job.destinations),
+        apiKey,
+        "gf-search"
+      );
+      return [{ job, data, cached }];
+    } catch (firstErr) {
+      const msg = firstErr instanceof Error ? firstErr.message : "";
+      const isEmptyResult = msg.toLowerCase().includes("hasn't returned any results");
+      if (!isEmptyResult) throw firstErr;
+
+      // Fallback 1: If bags=1 or outbound_times was set, retry once without them (failed empty calls cost 0 SerpApi credits)
+      if (carryOnBags > 0 || job.outboundTimes) {
+        try {
+          const { data, cached } = await callSerpApiWithEdgeCache(
+            buildParams(job.origins, job.destinations, { dropBags: true, dropTimes: true }),
+            apiKey,
+            "gf-search"
+          );
+          return [{ job, data, cached }];
+        } catch {
+          // Continue to split fallback below
+        }
+      }
+
+      // Fallback 2: Google Flights occasionally fails on dense 4-7 airport multi-hub queries
+      // (either many origins like India→NYC or many destinations like NYC→India).
+      // Automatically split the denser side into 2 smaller chunks and merge results cleanly.
+      const splitOrigins = job.origins.length >= 4 && job.origins.length >= job.destinations.length;
+      const splitDests = !splitOrigins && job.destinations.length >= 4;
+      if (splitOrigins || splitDests) {
+        const subJobs: BatchJob[] = splitOrigins
+          ? (() => {
+              const mid = Math.ceil(job.origins.length / 2);
+              return [
+                { ...job, origins: job.origins.slice(0, mid) },
+                { ...job, origins: job.origins.slice(mid) },
+              ];
+            })()
+          : (() => {
+              const mid = Math.ceil(job.destinations.length / 2);
+              return [
+                { ...job, destinations: job.destinations.slice(0, mid) },
+                { ...job, destinations: job.destinations.slice(mid) },
+              ];
+            })();
+
+        const subOutcomes = await Promise.allSettled(
+          subJobs.map(async (subJob) => {
+            const { data, cached } = await callSerpApiWithEdgeCache(
+              buildParams(subJob.origins, subJob.destinations, { dropBags: true }),
+              apiKey,
+              "gf-search"
+            );
+            return { job: subJob, data, cached };
+          })
+        );
+        const succeeded = subOutcomes
+          .filter(
+            (r): r is PromiseFulfilledResult<{ job: BatchJob; data: Record<string, unknown>; cached: boolean }> =>
+              r.status === "fulfilled"
+          )
+          .map((r) => r.value);
+        if (succeeded.length > 0) return succeeded;
+      }
+
+      throw firstErr;
+    }
+  }
+
+  const results = await Promise.allSettled(jobs.map((job) => executeBatchJob(job)));
 
   const allItineraries: NormalizedItinerary[] = [];
   const warnings: string[] = [];
@@ -593,65 +671,66 @@ async function handleSearch(payload: SearchPayload, apiKey: string, source: "per
       continue;
     }
 
-    const { job, data, cached } = outcome.value;
-    if (cached) cachedBatches += 1;
-    else apiCallsUsed += 1;
+    for (const { job, data, cached } of outcome.value) {
+      if (cached) cachedBatches += 1;
+      else apiCallsUsed += 1;
 
-    const rawIns = data.price_insights as Record<string, unknown> | undefined;
-    const insights: PriceInsights | null = rawIns
-      ? {
-          lowestPrice: typeof rawIns.lowest_price === "number" ? rawIns.lowest_price : undefined,
-          priceLevel:
-            rawIns.price_level === "low" ||
-            rawIns.price_level === "typical" ||
-            rawIns.price_level === "high"
-              ? rawIns.price_level
-              : null,
-          typicalPriceRange: Array.isArray(rawIns.typical_price_range)
-            ? (rawIns.typical_price_range as [number, number])
-            : undefined,
+      const rawIns = data.price_insights as Record<string, unknown> | undefined;
+      const insights: PriceInsights | null = rawIns
+        ? {
+            lowestPrice: typeof rawIns.lowest_price === "number" ? rawIns.lowest_price : undefined,
+            priceLevel:
+              rawIns.price_level === "low" ||
+              rawIns.price_level === "typical" ||
+              rawIns.price_level === "high"
+                ? rawIns.price_level
+                : null,
+            typicalPriceRange: Array.isArray(rawIns.typical_price_range)
+              ? (rawIns.typical_price_range as [number, number])
+              : undefined,
+          }
+        : null;
+
+      if (insights && !job.isNextDay) {
+        if (
+          !mergedInsights ||
+          (insights.lowestPrice &&
+            (!mergedInsights.lowestPrice || insights.lowestPrice < mergedInsights.lowestPrice))
+        ) {
+          mergedInsights = insights;
         }
-      : null;
-
-    if (insights && !job.isNextDay) {
-      if (
-        !mergedInsights ||
-        (insights.lowestPrice &&
-          (!mergedInsights.lowestPrice || insights.lowestPrice < mergedInsights.lowestPrice))
-      ) {
-        mergedInsights = insights;
       }
-    }
 
-    const meta = data.search_metadata as Record<string, string> | undefined;
-    const gUrl = meta?.google_flights_url;
+      const meta = data.search_metadata as Record<string, string> | undefined;
+      const gUrl = meta?.google_flights_url;
 
-    for (const raw of (data.best_flights as Array<Record<string, unknown>>) ?? []) {
-      const norm = normalizeItinerary(raw, {
-        currency,
-        searchDate: job.searchDate,
-        actualDate: job.queryDate,
-        returnDate: job.returnDate,
-        isBestFlight: true,
-        isNextDayDeparture: job.isNextDay,
-        insights,
-        googleUrl: gUrl,
-      });
-      if (norm) allItineraries.push(norm);
-    }
+      for (const raw of (data.best_flights as Array<Record<string, unknown>>) ?? []) {
+        const norm = normalizeItinerary(raw, {
+          currency,
+          searchDate: job.searchDate,
+          actualDate: job.queryDate,
+          returnDate: job.returnDate,
+          isBestFlight: true,
+          isNextDayDeparture: job.isNextDay,
+          insights,
+          googleUrl: gUrl,
+        });
+        if (norm) allItineraries.push(norm);
+      }
 
-    for (const raw of (data.other_flights as Array<Record<string, unknown>>) ?? []) {
-      const norm = normalizeItinerary(raw, {
-        currency,
-        searchDate: job.searchDate,
-        actualDate: job.queryDate,
-        returnDate: job.returnDate,
-        isBestFlight: false,
-        isNextDayDeparture: job.isNextDay,
-        insights,
-        googleUrl: gUrl,
-      });
-      if (norm) allItineraries.push(norm);
+      for (const raw of (data.other_flights as Array<Record<string, unknown>>) ?? []) {
+        const norm = normalizeItinerary(raw, {
+          currency,
+          searchDate: job.searchDate,
+          actualDate: job.queryDate,
+          returnDate: job.returnDate,
+          isBestFlight: false,
+          isNextDayDeparture: job.isNextDay,
+          insights,
+          googleUrl: gUrl,
+        });
+        if (norm) allItineraries.push(norm);
+      }
     }
   }
 
@@ -686,10 +765,19 @@ async function handleSearch(payload: SearchPayload, apiKey: string, source: "per
   }
 
   if (deduped.length === 0 && fatalErrors.length > 0 && cachedBatches === 0) {
-    return { status: 502, body: { error: fatalErrors[0] } };
+    const first = fatalErrors[0];
+    const friendly = first.toLowerCase().includes("hasn't returned any results")
+      ? "Google Flights returned no flights matching these exact constraints. Try setting Stops to 'Any stops' (especially for smaller airports like Chandigarh/Amritsar), raising Max trip to 36h, or choosing a different date."
+      : first;
+    return { status: 404, body: { error: friendly } };
   }
   if (fatalErrors.length > 0) {
-    warnings.push(...Array.from(new Set(fatalErrors)));
+    const cleaned = fatalErrors.map((e) =>
+      e.toLowerCase().includes("hasn't returned any results")
+        ? "Some smaller airport/date batches returned no matching flights under current stop/duration limits."
+        : e
+    );
+    warnings.push(...Array.from(new Set(cleaned)));
   }
 
   const finalItins = applyRelativePriceLevels(deduped);

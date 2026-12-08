@@ -14,7 +14,7 @@ export interface HubGroup {
 }
 
 export const AIRPORTS: Record<string, AirportInfo> = {
-  // India
+  // India — Major Hubs
   DEL: { code: "DEL", city: "Delhi", name: "Indira Gandhi Intl", country: "India", region: "India" },
   BOM: { code: "BOM", city: "Mumbai", name: "Chhatrapati Shivaji Intl", country: "India", region: "India" },
   AMD: { code: "AMD", city: "Ahmedabad", name: "Sardar Vallabhbhai Patel Intl", country: "India", region: "India" },
@@ -22,10 +22,23 @@ export const AIRPORTS: Record<string, AirportInfo> = {
   HYD: { code: "HYD", city: "Hyderabad", name: "Rajiv Gandhi Intl", country: "India", region: "India" },
   MAA: { code: "MAA", city: "Chennai", name: "Chennai Intl", country: "India", region: "India" },
   CCU: { code: "CCU", city: "Kolkata", name: "Netaji Subhas Chandra Bose Intl", country: "India", region: "India" },
-  COK: { code: "COK", city: "Kochi", name: "Cochin Intl", country: "India", region: "India" },
-  GOI: { code: "GOI", city: "Goa", name: "Dabolim / Mopa", country: "India", region: "India" },
-  PNQ: { code: "PNQ", city: "Pune", name: "Pune Intl", country: "India", region: "India" },
+  // India — Smaller International & Tier-2 Hubs (often cheaper fares!)
   ATQ: { code: "ATQ", city: "Amritsar", name: "Sri Guru Ram Dass Jee Intl", country: "India", region: "India" },
+  IXC: { code: "IXC", city: "Chandigarh", name: "Shaheed Bhagat Singh Intl", country: "India", region: "India" },
+  JAI: { code: "JAI", city: "Jaipur", name: "Jaipur Intl", country: "India", region: "India" },
+  LKO: { code: "LKO", city: "Lucknow", name: "Chaudhary Charan Singh Intl", country: "India", region: "India" },
+  COK: { code: "COK", city: "Kochi", name: "Cochin Intl", country: "India", region: "India" },
+  PNQ: { code: "PNQ", city: "Pune", name: "Pune Intl", country: "India", region: "India" },
+  NAG: { code: "NAG", city: "Nagpur", name: "Dr. Babasaheb Ambedkar Intl", country: "India", region: "India" },
+  GOI: { code: "GOI", city: "Goa (Dabolim)", name: "Dabolim Intl", country: "India", region: "India" },
+  GOX: { code: "GOX", city: "Goa (Mopa)", name: "Manohar Intl", country: "India", region: "India" },
+  STV: { code: "STV", city: "Surat", name: "Surat Intl", country: "India", region: "India" },
+  TRV: { code: "TRV", city: "Thiruvananthapuram", name: "Trivandrum Intl", country: "India", region: "India" },
+  CCJ: { code: "CCJ", city: "Kozhikode", name: "Calicut Intl", country: "India", region: "India" },
+  CJB: { code: "CJB", city: "Coimbatore", name: "Coimbatore Intl", country: "India", region: "India" },
+  TRZ: { code: "TRZ", city: "Tiruchirappalli", name: "Trichy Intl", country: "India", region: "India" },
+  BBI: { code: "BBI", city: "Bhubaneswar", name: "Biju Patnaik Intl", country: "India", region: "India" },
+  GAU: { code: "GAU", city: "Guwahati", name: "Lokpriya Gopinath Bordoloi Intl", country: "India", region: "India" },
 
   // United States — East / NYC
   JFK: { code: "JFK", city: "New York", name: "John F. Kennedy Intl", country: "United States", region: "US East" },
@@ -100,21 +113,39 @@ export const AIRPORTS: Record<string, AirportInfo> = {
 export const HUB_GROUPS: HubGroup[] = [
   {
     id: "india-major",
-    label: "India — 7 Major Hubs",
+    label: "India — 7 Major Hubs (1 call)",
     country: "India",
     codes: ["DEL", "BOM", "AMD", "BLR", "HYD", "MAA", "CCU"],
   },
   {
-    id: "india-west-north",
-    label: "India — West & North",
+    id: "india-north-tier2",
+    label: "India — North + Amritsar & Chandigarh (1 call)",
     country: "India",
-    codes: ["AMD", "BOM", "DEL", "PNQ", "GOI", "ATQ"],
+    codes: ["DEL", "ATQ", "IXC", "JAI", "LKO", "AMD"],
+  },
+  {
+    id: "india-tier2",
+    label: "India — 7 Smaller Intl Hubs (1 call)",
+    country: "India",
+    codes: ["ATQ", "IXC", "JAI", "LKO", "COK", "NAG", "PNQ"],
+  },
+  {
+    id: "india-all-14",
+    label: "India — All 14 Hubs: Major + Smaller (2 calls)",
+    country: "India",
+    codes: ["DEL", "BOM", "AMD", "BLR", "HYD", "MAA", "CCU", "ATQ", "IXC", "JAI", "LKO", "COK", "NAG", "PNQ"],
+  },
+  {
+    id: "india-west-north",
+    label: "India — West & North (1 call)",
+    country: "India",
+    codes: ["AMD", "BOM", "DEL", "ATQ", "IXC", "PNQ", "GOI"],
   },
   {
     id: "india-south",
-    label: "India — South",
+    label: "India — South + Kerala (1 call)",
     country: "India",
-    codes: ["BLR", "HYD", "MAA", "COK"],
+    codes: ["BLR", "HYD", "MAA", "COK", "TRV", "CCJ", "CJB"],
   },
   {
     id: "us-nyc",

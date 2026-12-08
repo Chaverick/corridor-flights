@@ -30,7 +30,7 @@ export const DEFAULT_PRESETS: TravelPreset[] = [
     includeAirlines: [],
     excludeAirlines: [],
     travelClass: 1,
-    carryOnBags: 1,
+    carryOnBags: 0,
     currency: "USD",
   },
   {
@@ -54,7 +54,7 @@ export const DEFAULT_PRESETS: TravelPreset[] = [
     includeAirlines: [],
     excludeAirlines: [],
     travelClass: 1,
-    carryOnBags: 1,
+    carryOnBags: 0,
     currency: "USD",
   },
   {
@@ -78,7 +78,7 @@ export const DEFAULT_PRESETS: TravelPreset[] = [
     includeAirlines: [],
     excludeAirlines: [],
     travelClass: 1,
-    carryOnBags: 1,
+    carryOnBags: 0,
     currency: "USD",
   },
 ];
