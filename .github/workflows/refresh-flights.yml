@@ -69,6 +69,9 @@ permissions:
 
 jobs:
   fetch-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -89,7 +92,7 @@ jobs:
           TRIP_TYPE: ${{ inputs.trip_type || 'one_way' }}
           TRIP_LENGTH_DAYS: ${{ inputs.trip_length_days || '14' }}
           STOPS: ${{ inputs.stops || '2' }}
-          MAX_DURATION_MINUTES: ${{ (inputs.max_duration_hours || 30) * 60 }}
+          MAX_DURATION_HOURS: ${{ inputs.max_duration_hours || '30' }}
           CURRENCY: ${{ inputs.currency || 'USD' }}
           MONTHLY_LIMIT: "250"
         run: node scripts/fetch-live-flights.mjs

@@ -375,7 +375,9 @@ async function main() {
   const tripType = process.env.TRIP_TYPE === "round_trip" ? "round_trip" : "one_way";
   const tripLengthDays = Math.max(1, Number(process.env.TRIP_LENGTH_DAYS || 14));
   const stops = [0, 1, 2].includes(Number(process.env.STOPS)) ? Number(process.env.STOPS) : 2;
-  const maxDurationMinutes = Number(process.env.MAX_DURATION_MINUTES || 1800);
+  const maxDurationMinutes = process.env.MAX_DURATION_HOURS
+    ? Math.round(Number(process.env.MAX_DURATION_HOURS) * 60)
+    : Number(process.env.MAX_DURATION_MINUTES || 1800);
   const currency = process.env.CURRENCY === "INR" ? "INR" : "USD";
   const monthlyLimit = Math.max(1, Number(process.env.MONTHLY_LIMIT || 250));
   const mergeDatesMode = process.env.MERGE_EXISTING_DATES === "true";
