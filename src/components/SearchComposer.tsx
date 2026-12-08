@@ -133,7 +133,7 @@ function HubFieldBox({
   };
 
   return (
-    <div className="composer-hub-box">
+    <div className="composer-hub-box" data-feedback-region={`${label} airports`}>
       <div className="composer-hub-head">
         <span className="control-label">
           {label} ({codes.length} {codes.length === 1 ? "airport" : "airports"})
@@ -320,9 +320,13 @@ export function SearchComposer({
   };
 
   return (
-    <section className="composer-shell" aria-label="Flight search composer and presets">
+    <section
+      className="composer-shell"
+      aria-label="Flight search composer and presets"
+      data-feedback-region="Search composer"
+    >
       {/* Compact Preset Pill Strip */}
-      <div className="preset-strip">
+      <div className="preset-strip" data-feedback-region="Saved presets bar">
         <div className="preset-strip-tabs" role="tablist" aria-label="Saved travel presets">
           {presets.map((preset) => {
             const active = preset.id === activePresetId;

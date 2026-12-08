@@ -148,3 +148,38 @@ export interface UserApiSettings {
   personalApiKey: string;
   personalMonthlyLimit: number;
 }
+
+export type FeedbackCategory = "idea" | "bug" | "route" | "ux";
+
+export interface FeedbackAnchor {
+  type: "element" | "page";
+  selector?: string;
+  regionLabel: string;
+  elementSnippet?: string;
+  relX?: number;
+  relY?: number;
+  docXPercent: number;
+  docY: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+export interface FeedbackSearchContext {
+  route?: string;
+  date?: string;
+  stops?: string;
+  resultsCount?: number;
+}
+
+export interface FeedbackPin {
+  id: string;
+  createdAt: string;
+  author: string;
+  category: FeedbackCategory;
+  comment: string;
+  status: "open" | "resolved";
+  anchor: FeedbackAnchor;
+  searchContext?: FeedbackSearchContext;
+  pageUrl?: string;
+  theme?: "light" | "dark";
+}

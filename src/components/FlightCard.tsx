@@ -133,7 +133,10 @@ export function FlightCard({
     tripType === "round_trip" && Boolean(itinerary.departureToken) && Boolean(effectiveReturnDate);
 
   return (
-    <article className="flight-card">
+    <article
+      className="flight-card"
+      data-feedback-region={`Flight · ${itinerary.originCode} → ${itinerary.destinationCode} (${formatPrice(itinerary.price, itinerary.currency)})`}
+    >
       <div className="flight-card-main">
         {/* Route Origin -> Dest */}
         <div className="flight-route-col">

@@ -10,10 +10,16 @@
  * - Exposes 0-credit /api/account live quota balance endpoint
  */
 
+interface KVNamespaceLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+}
+
 export interface Env {
   SERPAPI_API_KEY?: string;
   SERPAPI_MONTHLY_LIMIT?: string;
   ALLOWED_ORIGINS?: string;
+  CORRIDOR_FEEDBACK?: KVNamespaceLike;
 }
 
 const SERPAPI_SEARCH_URL = "https://serpapi.com/search.json";
@@ -21,6 +27,8 @@ const SERPAPI_ACCOUNT_URL = "https://serpapi.com/account.json";
 const CACHE_TTL_SECONDS = 45 * 60; // 45 minutes
 const MAX_AIRPORTS_PER_CALL = 7;
 const MAX_DATES_PER_SEARCH = 7;
+const FEEDBACK_KV_KEY = "pins:v1";
+const MAX_FEEDBACK_PINS = 250;
 
 interface DepartureWindow {
   enabled: boolean;
@@ -72,7 +80,7 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   const matchedOrigin = allowed.includes(origin) ? origin : allowed[0] ?? "*";
   return {
     "Access-Control-Allow-Origin": matchedOrigin,
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, x-serpapi-key",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
@@ -881,6 +889,221 @@ async function handleReturns(payload: ReturnPayload, apiKey: string, source: "pe
   };
 }
 
+interface FeedbackPinRecord {
+  id: string;
+  createdAt: string;
+  author: string;
+  category: "bug" | "idea" | "route" | "ux";
+  comment: string;
+  status: "open" | "resolved";
+  anchor: {
+    type: "element" | "page";
+    selector?: string;
+    regionLabel: string;
+    elementSnippet?: string;
+    relX?: number;
+    relY?: number;
+    docXPercent: number;
+    docY: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  };
+  searchContext?: {
+    route?: string;
+    date?: string;
+    stops?: string;
+    resultsCount?: number;
+  };
+  pageUrl?: string;
+  theme?: "light" | "dark";
+}
+
+function cleanText(val: unknown, maxLen: number): string {
+  if (typeof val !== "string") return "";
+  return val.replace(/\r\n/g, "\n").trim().slice(0, maxLen);
+}
+
+function clampNum(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+async function loadFeedbackPins(env: Env): Promise<FeedbackPinRecord[]> {
+  if (!env.CORRIDOR_FEEDBACK) return [];
+  const raw = await env.CORRIDOR_FEEDBACK.get(FEEDBACK_KV_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as FeedbackPinRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveFeedbackPins(env: Env, pins: FeedbackPinRecord[]): Promise<void> {
+  if (!env.CORRIDOR_FEEDBACK) {
+    throw new Error("Feedback storage is not configured.");
+  }
+  await env.CORRIDOR_FEEDBACK.put(
+    FEEDBACK_KV_KEY,
+    JSON.stringify(pins.slice(0, MAX_FEEDBACK_PINS))
+  );
+}
+
+function feedbackJsonResponse(
+  body: unknown,
+  status: number,
+  request: Request,
+  env: Env
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...corsHeaders(request, env),
+    },
+  });
+}
+
+async function handleFeedback(request: Request, url: URL, env: Env): Promise<Response> {
+  if (!env.CORRIDOR_FEEDBACK) {
+    return feedbackJsonResponse(
+      { ok: false, error: "Feedback KV storage is not configured." },
+      503,
+      request,
+      env
+    );
+  }
+
+  if (request.method === "GET") {
+    const pins = await loadFeedbackPins(env);
+    return feedbackJsonResponse({ ok: true, pins }, 200, request, env);
+  }
+
+  if (request.method === "POST") {
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return feedbackJsonResponse({ ok: false, error: "Invalid JSON payload." }, 400, request, env);
+    }
+
+    const comment = cleanText(body.comment, 2000);
+    if (!comment) {
+      return feedbackJsonResponse(
+        { ok: false, error: "Please write a feedback comment before posting." },
+        400,
+        request,
+        env
+      );
+    }
+
+    const author = cleanText(body.author, 60) || "Anonymous";
+    const rawCat = String(body.category ?? "idea");
+    const category: FeedbackPinRecord["category"] =
+      rawCat === "bug" || rawCat === "route" || rawCat === "ux" ? rawCat : "idea";
+
+    const rawAnchor = (body.anchor as Record<string, unknown> | undefined) ?? {};
+    const anchorType = rawAnchor.type === "element" ? "element" : "page";
+    const anchor: FeedbackPinRecord["anchor"] = {
+      type: anchorType,
+      selector: cleanText(rawAnchor.selector, 220) || undefined,
+      regionLabel: cleanText(rawAnchor.regionLabel, 120) || "Page",
+      elementSnippet: cleanText(rawAnchor.elementSnippet, 140) || undefined,
+      relX:
+        rawAnchor.relX !== undefined
+          ? clampNum(rawAnchor.relX, 0, 1, 0.5)
+          : undefined,
+      relY:
+        rawAnchor.relY !== undefined
+          ? clampNum(rawAnchor.relY, 0, 1, 0.5)
+          : undefined,
+      docXPercent: clampNum(rawAnchor.docXPercent, 0, 100, 50),
+      docY: Math.round(clampNum(rawAnchor.docY, 0, 50000, 120)),
+      viewportWidth: Math.round(clampNum(rawAnchor.viewportWidth, 200, 8000, 1280)),
+      viewportHeight: Math.round(clampNum(rawAnchor.viewportHeight, 200, 8000, 800)),
+    };
+
+    const rawCtx = body.searchContext as Record<string, unknown> | undefined;
+    const searchContext = rawCtx
+      ? {
+          route: cleanText(rawCtx.route, 140) || undefined,
+          date: cleanText(rawCtx.date, 80) || undefined,
+          stops: cleanText(rawCtx.stops, 40) || undefined,
+          resultsCount:
+            typeof rawCtx.resultsCount === "number" && Number.isFinite(rawCtx.resultsCount)
+              ? Math.max(0, Math.round(rawCtx.resultsCount))
+              : undefined,
+        }
+      : undefined;
+
+    const pin: FeedbackPinRecord = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      author,
+      category,
+      comment,
+      status: "open",
+      anchor,
+      searchContext,
+      pageUrl: cleanText(body.pageUrl, 240) || undefined,
+      theme: body.theme === "dark" ? "dark" : "light",
+    };
+
+    const existing = await loadFeedbackPins(env);
+    const updated = [pin, ...existing].slice(0, MAX_FEEDBACK_PINS);
+    await saveFeedbackPins(env, updated);
+    return feedbackJsonResponse({ ok: true, pin }, 201, request, env);
+  }
+
+  if (request.method === "PATCH") {
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return feedbackJsonResponse({ ok: false, error: "Invalid JSON payload." }, 400, request, env);
+    }
+
+    const id = cleanText(body.id, 80);
+    const nextStatus = body.status === "resolved" ? "resolved" : body.status === "open" ? "open" : null;
+    if (!id || !nextStatus) {
+      return feedbackJsonResponse({ ok: false, error: "Valid id and status required." }, 400, request, env);
+    }
+
+    const existing = await loadFeedbackPins(env);
+    let updatedPin: FeedbackPinRecord | null = null;
+    const next = existing.map((p) => {
+      if (p.id !== id) return p;
+      updatedPin = { ...p, status: nextStatus };
+      return updatedPin;
+    });
+
+    if (!updatedPin) {
+      return feedbackJsonResponse({ ok: false, error: "Feedback pin not found." }, 404, request, env);
+    }
+    await saveFeedbackPins(env, next);
+    return feedbackJsonResponse({ ok: true, pin: updatedPin }, 200, request, env);
+  }
+
+  if (request.method === "DELETE") {
+    const id = cleanText(url.searchParams.get("id"), 80);
+    if (!id) {
+      return feedbackJsonResponse({ ok: false, error: "Pin id required." }, 400, request, env);
+    }
+    const existing = await loadFeedbackPins(env);
+    const next = existing.filter((p) => p.id !== id);
+    if (next.length === existing.length) {
+      return feedbackJsonResponse({ ok: false, error: "Feedback pin not found." }, 404, request, env);
+    }
+    await saveFeedbackPins(env, next);
+    return feedbackJsonResponse({ ok: true }, 200, request, env);
+  }
+
+  return feedbackJsonResponse({ ok: false, error: "Method not allowed." }, 405, request, env);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
@@ -888,6 +1111,21 @@ export default {
     }
 
     const url = new URL(request.url);
+
+    // Pin-to-page visual feedback endpoints (0 SerpApi credits, Cloudflare KV backed)
+    if (url.pathname === "/api/feedback") {
+      try {
+        return await handleFeedback(request, url, env);
+      } catch (err) {
+        return feedbackJsonResponse(
+          { ok: false, error: err instanceof Error ? err.message : "Feedback error" },
+          500,
+          request,
+          env
+        );
+      }
+    }
+
     const { apiKey, source, serverKeyConfigured } = resolveApiKey(request, env);
 
     // Health & 0-credit live SerpApi account quota check

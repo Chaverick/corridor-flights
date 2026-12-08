@@ -5,3 +5,7 @@ compatibility_date = "2025-12-01"
 [vars]
 SERPAPI_MONTHLY_LIMIT = "250"
 ALLOWED_ORIGINS = "https://chaverick.github.io,http://localhost:3000,http://127.0.0.1:3000"
+
+[[kv_namespaces]]
+binding = "CORRIDOR_FEEDBACK"
+id = "cd588566913b4e3d920539f7253e8155"

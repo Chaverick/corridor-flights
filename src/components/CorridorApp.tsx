@@ -23,6 +23,8 @@ import {
 } from "@/lib/presets";
 import type {
   ClientFilters,
+  FeedbackPin,
+  FeedbackSearchContext,
   LiveSearchResponse,
   MonthlyQuotaState,
   SerpApiAccountInfo,
@@ -33,6 +35,7 @@ import type {
 } from "@/lib/types";
 import { ApiQuotaModal } from "./ApiQuotaModal";
 import { ClientFilterBar } from "./ClientFilterBar";
+import { FeedbackOverlay } from "./FeedbackOverlay";
 import { FlightCard } from "./FlightCard";
 import { GroupedCityView } from "./GroupedCityView";
 import { Header } from "./Header";
@@ -117,6 +120,10 @@ export function CorridorApp() {
   const [sortBy, setSortBy] = useState<SortOption>("best");
   const [viewMode, setViewMode] = useState<ViewMode>("ranked");
 
+  const [feedbackMode, setFeedbackMode] = useState<boolean>(false);
+  const [feedbackPins, setFeedbackPins] = useState<FeedbackPin[]>([]);
+  const [loadingFeedbackPins, setLoadingFeedbackPins] = useState<boolean>(false);
+
   const initializedRef = useRef(false);
   const resultsRef = useRef<HTMLDivElement | null>(null);
 
@@ -127,6 +134,47 @@ export function CorridorApp() {
 
   const isDirty = useMemo(() => presetsDiffer(activePreset, draft), [activePreset, draft]);
   const usingPersonalKey = apiSettings.personalApiKey.trim().length > 8;
+
+  const openFeedbackCount = useMemo(
+    () => feedbackPins.filter((p) => p.status === "open").length,
+    [feedbackPins]
+  );
+
+  const feedbackSearchContext = useMemo<FeedbackSearchContext>(() => {
+    const originsPreview =
+      draft.origins.length > 4
+        ? `${draft.origins.slice(0, 4).join(", ")} +${draft.origins.length - 4}`
+        : draft.origins.join(", ");
+    const destsPreview =
+      draft.destinations.length > 3
+        ? `${draft.destinations.slice(0, 3).join(", ")} +${draft.destinations.length - 3}`
+        : draft.destinations.join(", ");
+    const flex =
+      minusDays > 0 || plusDays > 0 ? ` (−${minusDays}/+${plusDays}d)` : "";
+    const stopsLabel =
+      draft.stops === 1 ? "Nonstop" : draft.stops === 2 ? "≤ 1 stop" : "Any stops";
+    return {
+      route: `${originsPreview} → ${destsPreview}`,
+      date: `${outboundDate}${flex}`,
+      stops: stopsLabel,
+      resultsCount: response?.itineraries.length,
+    };
+  }, [draft.origins, draft.destinations, draft.stops, outboundDate, minusDays, plusDays, response]);
+
+  const fetchFeedbackPins = useCallback(async () => {
+    setLoadingFeedbackPins(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/feedback`);
+      const data = (await res.json()) as { ok?: boolean; pins?: FeedbackPin[] };
+      if (res.ok && Array.isArray(data.pins)) {
+        setFeedbackPins(data.pins);
+      }
+    } catch {
+      // Ignore offline/network failures silently
+    } finally {
+      setLoadingFeedbackPins(false);
+    }
+  }, []);
 
   const checkLiveBalance = useCallback(async (overridePersonalKey?: string) => {
     setCheckingAccount(true);
@@ -158,7 +206,7 @@ export function CorridorApp() {
     }
   }, []);
 
-  // Hydrate persisted presets, theme, settings, session cache & 0-credit live quota balance
+  // Hydrate persisted presets, theme, settings, session cache, feedback pins & 0-credit live quota balance
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
@@ -201,14 +249,17 @@ export function CorridorApp() {
         setResponse(restoredResult);
       }
 
-      await checkLiveBalance(loadedSettings.personalApiKey);
+      await Promise.all([
+        checkLiveBalance(loadedSettings.personalApiKey),
+        fetchFeedbackPins(),
+      ]);
     }
 
     void hydrate();
     return () => {
       cancelled = true;
     };
-  }, [checkLiveBalance]);
+  }, [checkLiveBalance, fetchFeedbackPins]);
 
   const handleToggleTheme = () => {
     const next: "light" | "dark" = theme === "dark" ? "light" : "dark";
@@ -402,6 +453,15 @@ export function CorridorApp() {
         account={account}
         monthlyLimit={usingPersonalKey ? apiSettings.personalMonthlyLimit : serverMonthlyLimit}
         onOpenQuotaModal={() => setQuotaModalOpen(true)}
+        feedbackMode={feedbackMode}
+        openFeedbackCount={openFeedbackCount}
+        onToggleFeedbackMode={() => {
+          setFeedbackMode((prev) => {
+            const next = !prev;
+            if (next) void fetchFeedbackPins();
+            return next;
+          });
+        }}
       />
 
       <main className="main-column">
@@ -635,10 +695,34 @@ export function CorridorApp() {
         </div>
       </main>
 
-      <footer className="app-footer">
+      <footer className="app-footer" data-feedback-region="Footer">
         <span>Corridor · Live Google Flights via SerpApi + Cloudflare Workers</span>
-        <span>45-min edge cache · All post-search filtering runs on-device</span>
+        <div className="app-footer-right">
+          <span>45-min edge cache · All post-search filtering runs on-device</span>
+          <button
+            type="button"
+            data-feedback-ui="true"
+            className="footer-feedback-link"
+            onClick={() => {
+              setFeedbackMode(true);
+              void fetchFeedbackPins();
+            }}
+          >
+            Leave pinned feedback
+          </button>
+        </div>
       </footer>
+
+      <FeedbackOverlay
+        apiBase={API_BASE}
+        active={feedbackMode}
+        onExit={() => setFeedbackMode(false)}
+        pins={feedbackPins}
+        loadingPins={loadingFeedbackPins}
+        onPinsChange={setFeedbackPins}
+        searchContext={feedbackSearchContext}
+        theme={theme}
+      />
 
       {quotaModalOpen && (
         <ApiQuotaModal
