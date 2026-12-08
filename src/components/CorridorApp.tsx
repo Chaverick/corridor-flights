@@ -191,6 +191,7 @@ export function CorridorApp() {
     const excAir = new Set(draft.excludeAirlines.map((a) => a.toUpperCase()));
 
     return activeCorridor.itineraries.filter((item) => {
+      if (!Number.isFinite(item.price) || item.price <= 0) return false;
       if (!originSet.has(item.originCode.toUpperCase())) return false;
       if (!destSet.has(item.destinationCode.toUpperCase())) return false;
       if (incAir.size > 0) {

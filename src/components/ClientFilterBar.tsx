@@ -49,23 +49,24 @@ export function ClientFilterBar({
   const transitSet = new Set<string>();
 
   for (const item of allItineraries) {
+    const validPrice = item.price > 0 ? item.price : Infinity;
     const prevDate = dateStats.get(item.searchDate);
     if (!prevDate) {
-      dateStats.set(item.searchDate, { count: 1, minPrice: item.price });
+      dateStats.set(item.searchDate, { count: 1, minPrice: validPrice });
     } else {
       dateStats.set(item.searchDate, {
         count: prevDate.count + 1,
-        minPrice: Math.min(prevDate.minPrice, item.price),
+        minPrice: Math.min(prevDate.minPrice, validPrice),
       });
     }
 
     const prevOrigin = originStats.get(item.originCode);
     if (!prevOrigin) {
-      originStats.set(item.originCode, { count: 1, minPrice: item.price });
+      originStats.set(item.originCode, { count: 1, minPrice: validPrice });
     } else {
       originStats.set(item.originCode, {
         count: prevOrigin.count + 1,
-        minPrice: Math.min(prevOrigin.minPrice, item.price),
+        minPrice: Math.min(prevOrigin.minPrice, validPrice),
       });
     }
 

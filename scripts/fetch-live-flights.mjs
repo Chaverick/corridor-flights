@@ -156,6 +156,7 @@ function normalizeItinerary(raw, { currency, searchDate, returnDate, isBestFligh
   const airlines = Array.from(new Set(legs.map((l) => l.airline).filter(Boolean)));
   const flightNumbers = legs.map((l) => l.flightNumber).filter(Boolean);
   const price = typeof raw.price === "number" ? raw.price : 0;
+  if (price <= 0) return null;
   const totalDurationMinutes =
     raw.total_duration ??
     legs.reduce((s, l) => s + l.durationMinutes, 0) +
