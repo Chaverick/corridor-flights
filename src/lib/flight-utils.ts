@@ -29,10 +29,20 @@ export function expandOutboundDates(
   anchorDate: string,
   flex: DateFlexOption
 ): string[] {
+  return expandAsymmetricDates(anchorDate, flex, flex);
+}
+
+export function expandAsymmetricDates(
+  anchorDate: string,
+  minusDays: number,
+  plusDays: number
+): string[] {
   if (!anchorDate) return [];
   const todayIso = new Date().toISOString().slice(0, 10);
+  const m = Math.max(0, Math.min(5, Math.round(minusDays)));
+  const n = Math.max(0, Math.min(5, Math.round(plusDays)));
   const dates: string[] = [];
-  for (let offset = -flex; offset <= flex; offset++) {
+  for (let offset = -m; offset <= n; offset++) {
     const candidate = addDaysToIsoDate(anchorDate, offset);
     if (candidate >= todayIso) {
       dates.push(candidate);

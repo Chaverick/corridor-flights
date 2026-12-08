@@ -10,6 +10,7 @@ import {
   searchAirports,
 } from "@/lib/airports";
 import {
+  expandAsymmetricDates,
   formatDateShort,
   formatHourShort,
   isWrapAroundWindow,
@@ -40,8 +41,9 @@ interface SearchComposerProps {
   draft: TravelPreset;
   isDirty: boolean;
   availableLiveDates: string[];
-  selectedDateMode: "all" | "single";
   outboundDate: string;
+  minusDays: number;
+  plusDays: number;
   returnDate: string;
   fetchedAt: string | null;
   searchFeedback: string | null;
@@ -51,8 +53,9 @@ interface SearchComposerProps {
   onSaveAsNewPreset: (name: string) => void;
   onDeleteActivePreset: () => void;
   onResetDefaults: () => void;
-  onChangeDateMode: (mode: "all" | "single") => void;
   onChangeOutboundDate: (val: string) => void;
+  onChangeMinusDays: (val: number) => void;
+  onChangePlusDays: (val: number) => void;
   onChangeReturnDate: (val: string) => void;
   onSearch: () => void;
 }
@@ -224,8 +227,9 @@ export function SearchComposer({
   draft,
   isDirty,
   availableLiveDates,
-  selectedDateMode,
   outboundDate,
+  minusDays,
+  plusDays,
   returnDate,
   fetchedAt,
   searchFeedback,
@@ -235,8 +239,9 @@ export function SearchComposer({
   onSaveAsNewPreset,
   onDeleteActivePreset,
   onResetDefaults,
-  onChangeDateMode,
   onChangeOutboundDate,
+  onChangeMinusDays,
+  onChangePlusDays,
   onChangeReturnDate,
   onSearch,
 }: SearchComposerProps) {
@@ -248,6 +253,11 @@ export function SearchComposer({
   const activePreset = useMemo(
     () => presets.find((p) => p.id === activePresetId) ?? presets[0],
     [presets, activePresetId]
+  );
+
+  const selectedDates = useMemo(
+    () => expandAsymmetricDates(outboundDate, minusDays, plusDays),
+    [outboundDate, minusDays, plusDays]
   );
 
   const wrapAround = isWrapAroundWindow(draft.departureWindow);
@@ -430,7 +440,7 @@ export function SearchComposer({
         />
       </div>
 
-      {/* Row 2: Trip Type, Dates, Currency */}
+      {/* Row 2: Trip Type, Anchor Date, -m Days, +n Days, Return Date, Currency */}
       <div className="composer-row">
         <div className="control-group">
           <span className="control-label">Trip</span>
@@ -459,41 +469,55 @@ export function SearchComposer({
         </div>
 
         <div className="control-group">
-          <span className="control-label">Dates</span>
-          <div className="segmented" role="group" aria-label="Date range">
-            <button
-              type="button"
-              id="dates-all-live-btn"
-              className={`segmented-item ${selectedDateMode === "all" ? "segmented-item--active" : ""}`}
-              onClick={() => onChangeDateMode("all")}
-            >
-              All live ({availableLiveDates.length})
-            </button>
-            <button
-              type="button"
-              id="dates-single-btn"
-              className={`segmented-item ${selectedDateMode === "single" ? "segmented-item--active" : ""}`}
-              onClick={() => onChangeDateMode("single")}
-            >
-              Specific date
-            </button>
-          </div>
+          <label htmlFor="outbound-date-input" className="control-label">
+            Target date
+          </label>
+          <input
+            id="outbound-date-input"
+            type="date"
+            className="field-input tabular"
+            value={outboundDate}
+            onChange={(e) => onChangeOutboundDate(e.target.value)}
+          />
         </div>
 
-        {selectedDateMode === "single" && (
-          <div className="control-group">
-            <label htmlFor="outbound-date-input" className="control-label">
-              Departure date
-            </label>
-            <input
-              id="outbound-date-input"
-              type="date"
-              className="field-input tabular"
-              value={outboundDate}
-              onChange={(e) => onChangeOutboundDate(e.target.value)}
-            />
-          </div>
-        )}
+        <div className="control-group">
+          <label htmlFor="minus-days-select" className="control-label">
+            Earlier (−m days)
+          </label>
+          <select
+            id="minus-days-select"
+            className="field-select tabular"
+            value={minusDays}
+            onChange={(e) => onChangeMinusDays(Number(e.target.value))}
+          >
+            <option value={0}>0 days</option>
+            <option value={1}>−1 day</option>
+            <option value={2}>−2 days</option>
+            <option value={3}>−3 days</option>
+            <option value={4}>−4 days</option>
+            <option value={5}>−5 days</option>
+          </select>
+        </div>
+
+        <div className="control-group">
+          <label htmlFor="plus-days-select" className="control-label">
+            Later (+n days)
+          </label>
+          <select
+            id="plus-days-select"
+            className="field-select tabular"
+            value={plusDays}
+            onChange={(e) => onChangePlusDays(Number(e.target.value))}
+          >
+            <option value={0}>0 days</option>
+            <option value={1}>+1 day</option>
+            <option value={2}>+2 days</option>
+            <option value={3}>+3 days</option>
+            <option value={4}>+4 days</option>
+            <option value={5}>+5 days</option>
+          </select>
+        </div>
 
         {draft.tripType === "round_trip" && (
           <div className="control-group">
@@ -536,46 +560,47 @@ export function SearchComposer({
         </div>
       </div>
 
-      {/* Live synced dates strip */}
-      {availableLiveDates.length > 0 && (
-        <div className="date-range-preview tabular">
-          <span>Live synced dates for this route:</span>
-          {availableLiveDates.map((d) => (
-            <button
+      {/* Selected date window preview + live availability tags */}
+      <div className="date-range-preview tabular">
+        <span>
+          Window ({selectedDates.length}{" "}
+          {selectedDates.length === 1 ? "date" : "dates"}):
+        </span>
+        {selectedDates.map((d) => {
+          const isSynced = availableLiveDates.includes(d);
+          return (
+            <span
               key={d}
-              type="button"
-              className={`date-preview-chip ${
-                selectedDateMode === "single" && outboundDate === d
-                  ? "date-preview-chip--active"
-                  : ""
-              }`}
-              onClick={() => {
-                onChangeDateMode("single");
-                onChangeOutboundDate(d);
-              }}
+              className={`date-preview-chip ${isSynced ? "date-preview-chip--active" : ""}`}
+              title={
+                isSynced
+                  ? "Live Google Flights data ready"
+                  : "Not in current static GitHub Pages snapshot"
+              }
             >
               {formatDateShort(d)}
-            </button>
-          ))}
-          <a
-            href={REFRESH_WORKFLOW_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-link-btn"
-            style={{
-              fontSize: 12,
-              marginLeft: 4,
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 3,
-              textDecoration: "none",
-            }}
-          >
-            <span>Fetch other dates/routes</span>
-            <IconExternal size={11} />
-          </a>
-        </div>
-      )}
+              {isSynced ? " · live" : ""}
+            </span>
+          );
+        })}
+        <a
+          href={REFRESH_WORKFLOW_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-link-btn"
+          style={{
+            fontSize: 12,
+            marginLeft: 4,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 3,
+            textDecoration: "none",
+          }}
+        >
+          <span>Sync new dates</span>
+          <IconExternal size={11} />
+        </a>
+      </div>
 
       {/* Row 3: Core Preset Filters Inline + Collapsible More Filters */}
       <div className="composer-constraints-row">
